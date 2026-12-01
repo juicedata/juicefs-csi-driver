@@ -509,8 +509,9 @@ func (j *juicefs) shouldUseFSNameAsUniqueId(ctx context.Context, fsname string, 
 //	UniqueId set as volumeId
 func (j *juicefs) getUniqueId(ctx context.Context, volumeId string, secrets map[string]string) (string, *storagev1.StorageClass, error) {
 	log := util.GenLog(ctx, jfsLog, "getUniqueId")
+	cacheTTL := config.GlobalConfig.GetPVCCacheTTL()
 	if config.StorageClassShareMount && !config.ByProcess {
-		pv, err := j.K8sClient.GetPersistentVolume(ctx, volumeId)
+		pv, err := j.K8sClient.GetPersistentVolumeByCache(ctx, volumeId, cacheTTL)
 		// In static provision, volumeId may not be PV name, it is expected that PV cannot be found by volumeId
 		if err != nil && !k8serrors.IsNotFound(err) {
 			return "", nil, err
@@ -544,7 +545,7 @@ func (j *juicefs) getUniqueId(ctx context.Context, volumeId string, secrets map[
 			}
 			return volumeId, nil, nil
 		}
-		pv, err := j.K8sClient.GetPersistentVolume(ctx, volumeId)
+		pv, err := j.K8sClient.GetPersistentVolumeByCache(ctx, volumeId, cacheTTL)
 		// In static provision, volumeId may not be PV name, it is expected that PV cannot be found by volumeId
 		if err != nil {
 			pvs, err := j.K8sClient.ListPersistentVolumesByVolumeHandle(ctx, volumeId)

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/util"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	appsv1 "k8s.io/api/apps/v1"
@@ -39,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	k8scache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -48,7 +50,8 @@ import (
 )
 
 const (
-	timeout = 10 * time.Second
+	timeout                  = 10 * time.Second
+	defaultResourceCacheSize = 1024
 )
 
 var (
@@ -89,6 +92,10 @@ type K8sClient struct {
 	RestConfig               *rest.Config
 	nodeCacheMu              sync.Mutex
 	nodeCache                map[string]nodeCacheValue
+	pvCache                  *k8scache.LRUExpireCache
+	pvcCache                 *k8scache.LRUExpireCache
+	pvFlight                 singleflight.Group
+	pvcFlight                singleflight.Group
 	kubernetes.Interface
 }
 
@@ -143,6 +150,8 @@ func newClient(config rest.Config) (*K8sClient, error) {
 		enableAPIServerListCache: enableAPIServerListCache,
 		RestConfig:               &config,
 		nodeCache:                map[string]nodeCacheValue{},
+		pvCache:                  k8scache.NewLRUExpireCache(defaultResourceCacheSize),
+		pvcCache:                 k8scache.NewLRUExpireCache(defaultResourceCacheSize),
 		Interface:                client,
 	}, nil
 }
@@ -367,12 +376,78 @@ func (k *K8sClient) DeleteJob(ctx context.Context, jobName string, namespace str
 	})
 }
 
+func isCacheablePV(pv *corev1.PersistentVolume) bool {
+	if pv == nil || pv.DeletionTimestamp != nil {
+		return false
+	}
+	if pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.Name == "" {
+		return false
+	}
+	return pv.Status.Phase == corev1.VolumeBound || pv.Status.Phase == ""
+}
+
+func isCacheablePVC(pvc *corev1.PersistentVolumeClaim) bool {
+	if pvc == nil || pvc.DeletionTimestamp != nil {
+		return false
+	}
+	if pvc.Spec.VolumeName == "" {
+		return false
+	}
+	return pvc.Status.Phase == corev1.ClaimBound || pvc.Status.Phase == ""
+}
+
+func doSingleflight[T any](ctx context.Context, group *singleflight.Group, key string, fn func(context.Context) (T, error)) (T, error) {
+	ch := group.DoChan(key, func() (interface{}, error) {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+		return fn(sfCtx)
+	})
+	select {
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			var zero T
+			return zero, res.Err
+		}
+		return res.Val.(T), nil
+	}
+}
+
 func (k *K8sClient) GetPersistentVolume(ctx context.Context, pvName string) (*corev1.PersistentVolume, error) {
 	pv, err := k.CoreV1().PersistentVolumes().Get(ctx, pvName, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
 	return pv, nil
+}
+
+func (k *K8sClient) GetPersistentVolumeByCache(ctx context.Context, pvName string, ttl time.Duration) (*corev1.PersistentVolume, error) {
+	if ttl <= 0 || pvName == "" || k.pvCache == nil {
+		return k.GetPersistentVolume(ctx, pvName)
+	}
+	if cached, ok := k.pvCache.Get(pvName); ok {
+		return cached.(*corev1.PersistentVolume).DeepCopy(), nil
+	}
+
+	pv, err := doSingleflight(ctx, &k.pvFlight, pvName, func(sfCtx context.Context) (*corev1.PersistentVolume, error) {
+		if cached, ok := k.pvCache.Get(pvName); ok {
+			return cached.(*corev1.PersistentVolume), nil
+		}
+		pv, err := k.GetPersistentVolume(sfCtx, pvName)
+		if err != nil {
+			return nil, err
+		}
+		if isCacheablePV(pv) {
+			k.pvCache.Add(pvName, pv.DeepCopy(), ttl)
+		}
+		return pv, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pv.DeepCopy(), nil
 }
 
 func (k *K8sClient) ListPersistentVolumes(ctx context.Context, labelSelector *metav1.LabelSelector, filedSelector *fields.Set) ([]corev1.PersistentVolume, error) {
@@ -422,6 +497,34 @@ func (k *K8sClient) GetPersistentVolumeClaim(ctx context.Context, pvcName, names
 		return nil, err
 	}
 	return mntPod, nil
+}
+
+func (k *K8sClient) GetPersistentVolumeClaimByCache(ctx context.Context, pvcName, namespace string, ttl time.Duration) (*corev1.PersistentVolumeClaim, error) {
+	if ttl <= 0 || pvcName == "" || namespace == "" || k.pvcCache == nil {
+		return k.GetPersistentVolumeClaim(ctx, pvcName, namespace)
+	}
+	key := namespace + "/" + pvcName
+	if cached, ok := k.pvcCache.Get(key); ok {
+		return cached.(*corev1.PersistentVolumeClaim).DeepCopy(), nil
+	}
+
+	pvc, err := doSingleflight(ctx, &k.pvcFlight, key, func(sfCtx context.Context) (*corev1.PersistentVolumeClaim, error) {
+		if cached, ok := k.pvcCache.Get(key); ok {
+			return cached.(*corev1.PersistentVolumeClaim), nil
+		}
+		pvc, err := k.GetPersistentVolumeClaim(sfCtx, pvcName, namespace)
+		if err != nil {
+			return nil, err
+		}
+		if isCacheablePVC(pvc) {
+			k.pvcCache.Add(key, pvc.DeepCopy(), ttl)
+		}
+		return pvc, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pvc.DeepCopy(), nil
 }
 
 func (k *K8sClient) GetReplicaSet(ctx context.Context, rsName, namespace string) (*appsv1.ReplicaSet, error) {

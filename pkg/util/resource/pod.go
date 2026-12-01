@@ -373,7 +373,8 @@ func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, 
 	if client == nil {
 		return nil, nil, fmt.Errorf("k8s client is nil")
 	}
-	pv, err := client.GetPersistentVolume(ctx, volumeHandle)
+	cacheTTL := config.GlobalConfig.GetPVCCacheTTL()
+	pv, err := client.GetPersistentVolumeByCache(ctx, volumeHandle, cacheTTL)
 	if k8serrors.IsNotFound(err) {
 		// failed to get pv by volumeHandle, try to get pv by appName and appNamespace
 		appName, appNamespace := volCtx[common.PodInfoName], volCtx[common.PodInfoNamespace]
@@ -383,14 +384,14 @@ func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, 
 		}
 		for _, ref := range appPod.Spec.Volumes {
 			if ref.PersistentVolumeClaim != nil {
-				pvc, err := client.GetPersistentVolumeClaim(ctx, ref.PersistentVolumeClaim.ClaimName, appNamespace)
+				pvc, err := client.GetPersistentVolumeClaimByCache(ctx, ref.PersistentVolumeClaim.ClaimName, appNamespace, cacheTTL)
 				if err != nil {
 					return nil, nil, err
 				}
 				if pvc.Spec.VolumeName == "" {
 					continue
 				}
-				appPV, err := client.GetPersistentVolume(ctx, pvc.Spec.VolumeName)
+				appPV, err := client.GetPersistentVolumeByCache(ctx, pvc.Spec.VolumeName, cacheTTL)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -411,7 +412,7 @@ func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, 
 		return pv, nil, fmt.Errorf("pv %s has no ClaimRef", pv.Name)
 	}
 
-	pvc, err := client.GetPersistentVolumeClaim(ctx, pv.Spec.ClaimRef.Name, pv.Spec.ClaimRef.Namespace)
+	pvc, err := client.GetPersistentVolumeClaimByCache(ctx, pv.Spec.ClaimRef.Name, pv.Spec.ClaimRef.Namespace, cacheTTL)
 	if err != nil {
 		// maybe pvc is already deleted
 		if k8serrors.IsNotFound(err) {

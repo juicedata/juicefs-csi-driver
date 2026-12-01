@@ -310,7 +310,15 @@ func (d *nodeService) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 
 		d.quotaPool.Run(context.Background(), func(ctx context.Context) {
 			err := retry.OnError(retry.DefaultRetry, func(err error) bool { return true }, func() error {
-				return d.juicefs.SetQuota(ctx, secrets, settings, path.Join(subdir, quotaPath), capacity)
+				quotaCap := capacity
+				if config.GlobalConfig.EnablePVCCache && d.k8sClient != nil && settings.PV != nil {
+					pv, err := d.k8sClient.GetPersistentVolume(ctx, settings.PV.Name)
+					if err != nil {
+						return err
+					}
+					quotaCap = pv.Spec.Capacity.Storage().Value()
+				}
+				return d.juicefs.SetQuota(ctx, secrets, settings, path.Join(subdir, quotaPath), quotaCap)
 			})
 			if err != nil {
 				log.Error(err, "set quota failed")
@@ -512,7 +520,7 @@ func (d *nodeService) ensureVolumeInfo(ctx context.Context, volumeID, volumePath
 	if v, ok := d.claimRefCache.Get(pvName); ok {
 		claim = v.(types.NamespacedName)
 	} else {
-		pv, err := d.k8sClient.GetPersistentVolume(ctx, pvName)
+		pv, err := d.k8sClient.GetPersistentVolumeByCache(ctx, pvName, config.GlobalConfig.GetPVCCacheTTL())
 		if err != nil {
 			log.V(1).Info("get PV failed", "pv", pvName, "error", err)
 			return

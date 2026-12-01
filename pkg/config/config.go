@@ -474,8 +474,24 @@ type Config struct {
 	// use kubelet API to list mount pods on the node
 	// if enabled, the driver will try to use kubelet API to list mount pods on the node, and fall back to request api-server if kubelet API fails
 	// Kubelet synchronization of pods may have delays, which in high-concurrency scenarios could lead to mountpods not being reused.
-	EnableKubeletListMountPod bool            `json:"enableKubeletListMountPod,omitempty"`
-	MountPodPatch             []MountPodPatch `json:"mountPodPatch"`
+	EnableKubeletListMountPod bool `json:"enableKubeletListMountPod,omitempty"`
+	// enable in-memory cache for PV and PVC in csi-node to reduce API server requests, the default is false
+	EnablePVCCache bool `json:"enablePVCCache,omitempty"`
+	// TTL for PV and PVC cache when enablePVCCache is enabled (e.g. "1m", "5m"), the default is 1m
+	PVCCacheTTL   *metav1.Duration `json:"pvcCacheTTL,omitempty"`
+	MountPodPatch []MountPodPatch  `json:"mountPodPatch"`
+}
+
+const DefaultPVCCacheTTL = time.Minute
+
+func (c *Config) GetPVCCacheTTL() time.Duration {
+	if c == nil || !c.EnablePVCCache {
+		return 0
+	}
+	if c.PVCCacheTTL != nil && c.PVCCacheTTL.Duration > 0 {
+		return c.PVCCacheTTL.Duration
+	}
+	return DefaultPVCCacheTTL
 }
 
 func (c *Config) Unmarshal(data []byte) error {
