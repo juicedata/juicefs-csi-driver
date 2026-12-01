@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -112,6 +113,8 @@ func newPodDriver(client *k8sclient.K8sClient, mounter mount.SafeFormatAndMount)
 type podHandler func(ctx context.Context, pod *corev1.Pod) (Result, error)
 
 type recoverOnlyKey struct{}
+
+var errSafeOpen = errors.New("open subpath safely")
 
 // withRecoverOnly marks a run that only recovers targets and never treats the mount pod as stuck.
 func withRecoverOnly(ctx context.Context) context.Context {
@@ -856,24 +859,32 @@ func (p *PodDriver) recoverTarget(ctx context.Context, podName, sourcePath strin
 			log.Error(err, "umount target until remain error")
 			return err
 		}
-		if ti.subpath != "" {
-			sourcePath += "/" + ti.subpath
-			err = util.DoWithTimeout(ctx, defaultCheckoutTimeout, func(ctx context.Context) error {
-				_, err = os.Stat(sourcePath)
-				return err
-			})
-			if err != nil {
-				log.Error(err, "stat volPath error, don't do recovery", "target", ti.target, "mountPath", sourcePath)
-				break
-			}
-		}
-		log.Info("recover volPath", "target", ti.target, "mountPath", sourcePath)
 		mountOption := []string{"bind"}
+		displaySource := sourcePath
+		if ti.subpath != "" {
+			displaySource = filepath.Join(sourcePath, ti.subpath)
+		}
 		err = util.DoWithTimeout(ctx, defaultCheckoutTimeout, func(ctx context.Context) error {
-			return p.Mount(sourcePath, ti.target, "none", mountOption)
+			mountSource := sourcePath
+			if ti.subpath != "" {
+				fd, safeSource, openErr := util.SafeOpenSubPath(sourcePath, ti.subpath)
+				if openErr != nil {
+					return fmt.Errorf("%w: %v", errSafeOpen, openErr)
+				}
+				if fd >= 0 {
+					defer syscall.Close(fd)
+				}
+				mountSource = safeSource
+			}
+			log.Info("recover volPath", "target", ti.target, "mountPath", displaySource)
+			return p.Mount(mountSource, ti.target, "none", mountOption)
 		})
+		if errors.Is(err, errSafeOpen) {
+			log.Error(err, "open volPath safely error, don't do recovery", "target", ti.target, "mountPath", displaySource)
+			break
+		}
 		if err != nil {
-			ms := fmt.Sprintf("exec cmd: mount -o bind %s %s err:%v", sourcePath, ti.target, err)
+			ms := fmt.Sprintf("exec cmd: mount -o bind %s %s err:%v", displaySource, ti.target, err)
 			log.Error(err, "bind mount error")
 			return fmt.Errorf("%s", ms)
 		}
