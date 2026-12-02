@@ -37,6 +37,8 @@ data:
 
     # enable in-memory cache for PV and PVC in csi-node to reduce API server requests
     # the default is false, and the default cache TTL is 1m
+    # PV/PVC recreated with the same name are detected by claimRef UID and re-read from API server,
+    # but in-place changes (e.g. mountOptions) may take up to pvcCacheTTL to take effect
     enablePVCCache: false
     # pvcCacheTTL: 1m
 

@@ -369,11 +369,44 @@ func ShouldDelay(ctx context.Context, pod *corev1.Pod, Client *k8s.K8sClient) (s
 	return time.Now().Before(delayAt), nil
 }
 
+// isPVAndPVCConsistent reports whether pv and pvc still point to each other.
+// ClaimRef.UID is only filled after binding, so an empty UID is treated as consistent.
+func isPVAndPVCConsistent(pv *corev1.PersistentVolume, pvc *corev1.PersistentVolumeClaim) bool {
+	if pv == nil || pvc == nil {
+		return true
+	}
+	if ref := pv.Spec.ClaimRef; ref != nil && ref.UID != "" && pvc.UID != "" && ref.UID != pvc.UID {
+		return false
+	}
+	if pvc.Spec.VolumeName != "" && pvc.Spec.VolumeName != pv.Name {
+		return false
+	}
+	return true
+}
+
 func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, volumeHandle string, volCtx map[string]string) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, error) {
 	if client == nil {
 		return nil, nil, fmt.Errorf("k8s client is nil")
 	}
-	cacheTTL := config.GlobalConfig.GetPVCCacheTTL()
+	return getPVWithVolumeHandleOrAppInfo(ctx, client, volumeHandle, volCtx, config.GlobalConfig.GetPVCCacheTTL())
+}
+
+// getPVWithVolumeHandleOrAppInfo reads PV/PVC through the cache when cacheTTL > 0.
+// If the cached PV and PVC no longer match (e.g. recreated with the same name), the cache
+// entries are dropped and the lookup is redone against api-server.
+func getPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, volumeHandle string, volCtx map[string]string, cacheTTL time.Duration) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, error) {
+	refresh := func(pv *corev1.PersistentVolume, pvc *corev1.PersistentVolumeClaim) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, error) {
+		var claimRefUID types.UID
+		if pv.Spec.ClaimRef != nil {
+			claimRefUID = pv.Spec.ClaimRef.UID
+		}
+		resourceLog.Info("cached pv and pvc are inconsistent, refresh from api-server",
+			"pv", pv.Name, "pvc", pvc.Namespace+"/"+pvc.Name, "claimRefUID", claimRefUID, "pvcUID", pvc.UID, "pvcVolumeName", pvc.Spec.VolumeName)
+		client.InvalidatePersistentVolumeCache(pv.Name)
+		client.InvalidatePersistentVolumeClaimCache(pvc.Name, pvc.Namespace)
+		return getPVWithVolumeHandleOrAppInfo(ctx, client, volumeHandle, volCtx, 0)
+	}
+
 	pv, err := client.GetPersistentVolumeByCache(ctx, volumeHandle, cacheTTL)
 	if k8serrors.IsNotFound(err) {
 		// failed to get pv by volumeHandle, try to get pv by appName and appNamespace
@@ -396,6 +429,9 @@ func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, 
 					return nil, nil, err
 				}
 				if appPV.Spec.CSI != nil && appPV.Spec.CSI.Driver == config.DriverName && appPV.Spec.CSI.VolumeHandle == volumeHandle {
+					if cacheTTL > 0 && !isPVAndPVCConsistent(appPV, pvc) {
+						return refresh(appPV, pvc)
+					}
 					return appPV, pvc, nil
 				}
 			}
@@ -416,6 +452,8 @@ func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, 
 	if err != nil {
 		// maybe pvc is already deleted
 		if k8serrors.IsNotFound(err) {
+			// the cached pv refers to a pvc that no longer exists, do not keep serving it
+			client.InvalidatePersistentVolumeCache(pv.Name)
 			return pv, &corev1.PersistentVolumeClaim{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      pv.Spec.ClaimRef.Name,
@@ -424,6 +462,9 @@ func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, 
 			}, nil
 		}
 		return nil, nil, err
+	}
+	if cacheTTL > 0 && !isPVAndPVCConsistent(pv, pvc) {
+		return refresh(pv, pvc)
 	}
 	return pv, pvc, nil
 }

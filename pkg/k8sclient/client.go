@@ -137,6 +137,16 @@ func NewClientWithConfig(config rest.Config) (*K8sClient, error) {
 	return newClient(config)
 }
 
+// NewClientWithInterface wraps an existing clientset with PV/PVC caches enabled, mainly used in tests.
+func NewClientWithInterface(client kubernetes.Interface) *K8sClient {
+	return &K8sClient{
+		nodeCache: map[string]nodeCacheValue{},
+		pvCache:   k8scache.NewLRUExpireCache(defaultResourceCacheSize),
+		pvcCache:  k8scache.NewLRUExpireCache(defaultResourceCacheSize),
+		Interface: client,
+	}
+}
+
 func newClient(config rest.Config) (*K8sClient, error) {
 	client, err := kubernetes.NewForConfig(&config)
 	if err != nil {
@@ -450,6 +460,14 @@ func (k *K8sClient) GetPersistentVolumeByCache(ctx context.Context, pvName strin
 	return pv.DeepCopy(), nil
 }
 
+// InvalidatePersistentVolumeCache drops the cached PV, so the next GetPersistentVolumeByCache reads from api-server.
+func (k *K8sClient) InvalidatePersistentVolumeCache(pvName string) {
+	if k.pvCache == nil || pvName == "" {
+		return
+	}
+	k.pvCache.Remove(pvName)
+}
+
 func (k *K8sClient) ListPersistentVolumes(ctx context.Context, labelSelector *metav1.LabelSelector, filedSelector *fields.Set) ([]corev1.PersistentVolume, error) {
 	listOptions := metav1.ListOptions{}
 	if labelSelector != nil {
@@ -525,6 +543,14 @@ func (k *K8sClient) GetPersistentVolumeClaimByCache(ctx context.Context, pvcName
 		return nil, err
 	}
 	return pvc.DeepCopy(), nil
+}
+
+// InvalidatePersistentVolumeClaimCache drops the cached PVC, so the next GetPersistentVolumeClaimByCache reads from api-server.
+func (k *K8sClient) InvalidatePersistentVolumeClaimCache(pvcName, namespace string) {
+	if k.pvcCache == nil || pvcName == "" || namespace == "" {
+		return
+	}
+	k.pvcCache.Remove(namespace + "/" + pvcName)
 }
 
 func (k *K8sClient) GetReplicaSet(ctx context.Context, rsName, namespace string) (*appsv1.ReplicaSet, error) {

@@ -379,6 +379,18 @@ If however, a configuration file isn't used, then kubelet is configured purely v
   After enabling this feature, the CSI Driver will prioritize obtaining the list of running Mount Pods on the node through the kubelet API. After creating a Mount Pod, the CSI Driver will wait up to 2 seconds to ensure the kubelet can see the newly created Pod before releasing the lock, minimizing the risk of duplicate Mount Pods in high-concurrency scenarios. However, if the kubelet synchronization delay exceeds 2 seconds, duplicate creation may still occur.
   :::
 
+* Enable PV/PVC cache: when mounting volumes, CSI Driver queries PV and PVC several times, which can put a lot of requests on the API server under high mount concurrency. Set `enablePVCCache: true` to cache PV and PVC in memory. It is disabled by default, and the cache TTL defaults to 1 minute, which can be adjusted via `pvcCacheTTL`:<VersionAdd>0.34.1</VersionAdd>
+
+  ```yaml title="values-mycluster.yaml"
+  globalConfig:
+    enablePVCCache: true
+    pvcCacheTTL: 1m
+  ```
+
+  :::warning
+  After enabling this feature, changes to PV or PVC (such as `mountOptions`, `volumeAttributes`, or PVC annotations) will not take effect immediately within the cache TTL, and newly mounted application Pods may still use the old configuration until the cache expires (up to `pvcCacheTTL`). If a change needs to take effect immediately, wait for the cache to expire before creating application Pods, or restart CSI Node.
+  :::
+
 * If CSI Driver caused excessive API server queries, use `[KUBE_QPS|KUBE_BURST]` to perform rate limit:
 
   ```yaml title="values-mycluster.yaml"

@@ -378,6 +378,18 @@ authorization:
   启用该特性后，CSI 驱动会优先通过 kubelet API 来获取节点上运行的 Mount Pod 列表。创建 Mount Pod 后，CSI 驱动会等待最多 2 秒，确保 kubelet 能够感知到新创建的 Pod，再释放锁，以尽量避免高并发场景下因 kubelet 同步延迟导致 Mount Pod 无法被复用。但如果 kubelet 同步延迟超过 2 秒，仍有可能出现重复创建的情况。
   :::
 
+* 开启 PV/PVC 缓存：挂载卷时 CSI 驱动需要多次查询 PV 和 PVC，并发挂载量大时会给 API server 带来不少请求。可以通过 `enablePVCCache: true` 在内存中缓存 PV 和 PVC，默认关闭，缓存时间默认 1 分钟，可通过 `pvcCacheTTL` 调整：<VersionAdd>0.34.1</VersionAdd>
+
+  ```yaml title="values-mycluster.yaml"
+  globalConfig:
+    enablePVCCache: true
+    pvcCacheTTL: 1m
+  ```
+
+  :::warning
+  开启后，在缓存有效期内对 PV 或 PVC 的修改（如 `mountOptions`、`volumeAttributes`、PVC 注解等）不会立即生效，新挂载的应用 Pod 可能仍使用旧配置，需要等待缓存过期（最长 `pvcCacheTTL`）。如果修改了配置需要立即生效，请等待缓存过期后再创建应用 Pod，或重启 CSI Node。
+  :::
+
 * 如果 CSI 驱动造成的 API server 访问量太大，可以用 `[KUBE_QPS|KUBE_BURST]` 这两个环境变量来配置限速：
 
   ```yaml title="values-mycluster.yaml"
