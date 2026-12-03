@@ -208,9 +208,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(github.event_name == 'schedule' && '["stable", "nightly"]' || '["manual"]') }}
+        package: ${{ fromJSON(github.event_name == 'schedule' && '["stable", "nightly", "main"]' || '["manual"]') }}
     env:
-      ee_pkg_url: ${{ inputs.ee_pkg_url || (matrix.package == 'nightly' && 'https://static.juicefs.com/release/bin_pkgs/release-5.4-nightly_min.tar.gz') || 'https://static.juicefs.com/release/bin_pkgs/latest_stable_full.tar.gz' }}
+      ee_pkg_url: >-
+        ${{ inputs.ee_pkg_url || format('https://static.juicefs.com/release/bin_pkgs/{0}.tar.gz',
+            matrix.package == 'main' && 'main-nightly_min' ||
+            matrix.package == 'nightly' && 'release-5.4-nightly_min' ||
+            'latest_stable_full') }}
     steps:
       - uses: actions/checkout@v2
       - name: Login Docker Hub
@@ -317,12 +321,12 @@ jobs:
           cd ${GITHUB_WORKSPACE}/.github/scripts/
           ./sync.sh juicedata/mount:${{ env.IMAGE_TAG }}
       - name: Publish nightly image alias
-        if: matrix.package == 'nightly'
+        if: matrix.package == 'nightly' || matrix.package == 'main'
         env:
           ACR_TOKEN: ${{ secrets.ACR_TOKEN }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
         run: |
-          nightly_image=juicedata/mount:ee-5.4-nightly-min
+          nightly_image=juicedata/mount:ee-${{ matrix.package == 'main' && 'main' || '5.4' }}-nightly-min
           docker tag "juicedata/mount:${IMAGE_TAG}" "$nightly_image"
           docker push "$nightly_image"
           .github/scripts/sync.sh "$nightly_image"
