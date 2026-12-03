@@ -388,7 +388,7 @@ If however, a configuration file isn't used, then kubelet is configured purely v
   ```
 
   :::warning
-  After enabling this feature, changes to PV or PVC (such as `mountOptions`, `volumeAttributes`, or PVC annotations) will not take effect immediately within the cache TTL, and newly mounted application Pods may still use the old configuration until the cache expires (up to `pvcCacheTTL`). If a change needs to take effect immediately, wait for the cache to expire before creating application Pods, or restart CSI Node.
+  After enabling this feature, changes to PVs or PVCs (such as `mountOptions`, `volumeAttributes`, or PVC annotations) do not take effect immediately within the cache TTL, and newly mounted application Pods may still use the old configuration until the cache expires (up to `pvcCacheTTL`). If you need the changes to take effect immediately, wait for the cache to expire before creating application Pods, or restart CSI Node.
   :::
 
 * If CSI Driver caused excessive API server queries, use `[KUBE_QPS|KUBE_BURST]` to perform rate limit:
