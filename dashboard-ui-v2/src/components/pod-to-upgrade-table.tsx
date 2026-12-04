@@ -96,7 +96,7 @@ const PodToUpgradeTable: React.FC<{
     pageSize: 10,
     total: 0,
   })
-  const { data: diffPods } = useConfigDiff(
+  const { data: diffPods, isValidating: diffLoading } = useConfigDiff(
     nodeName || '',
     uniqueId || '',
     pagination.pageSize,
@@ -121,6 +121,7 @@ const PodToUpgradeTable: React.FC<{
         className="diff-pods-table"
         columns={upgradeColumn}
         dataSource={diffPods?.pods}
+        loading={diffLoading}
         onChange={handleTableChange}
         search={false}
         pagination={diffPods?.total ? pagination : false}

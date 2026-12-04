@@ -15,20 +15,19 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { DownOutlined } from '@ant-design/icons'
 import { ProCard } from '@ant-design/pro-components'
 import {
   AutoComplete,
   Button,
   Checkbox,
-  Dropdown,
   Input,
   InputNumber,
   List,
-  MenuProps,
   Modal,
   Select,
   Space,
+  Spin,
+  Tooltip,
 } from 'antd'
 import { FormattedMessage } from 'react-intl'
 import { useNavigate } from 'react-router-dom'
@@ -53,20 +52,21 @@ const BatchUpgradeModal: React.FC<{
   const [selectedPVCName, setSelectedPVCName] = useState('')
   const { data: selectedPVC } = usePVCsWithUniqueId(selectedPVCName)
   const [uniqueId, setUniqueId] = useState('')
-  const { data: pvcs } = usePVCsBasicInfo()
+  const { data: pvcs, isValidating: pvcsLoading } = usePVCsBasicInfo()
 
   const [targetKind, setTargetKind] = useState<'mountPod' | 'sidecar'>(
     'mountPod',
   )
   const [sidecarNamespace, setSidecarNamespace] = useState('')
-  const [selectedNode, setSelectedNode] = useState('All Nodes')
-  const { data: nodes } = useNodes()
+  const [selectedNode, setSelectedNode] = useState('')
+  const { data: nodes, isValidating: nodesLoading } = useNodes()
   const [allNodes, setAllNodes] = useState([``])
   const { data: sidecarTargets, isLoading: sidecarTargetsLoading } =
     useSidecarUpgradeTargets(sidecarNamespace)
 
   const [worker, setWorker] = useState(1)
   const [ignoreError, setIgnoreError] = useState(false)
+  const [force, setForce] = useState(false)
   const [newJobName, setNewJobName] = useState(genNewJobName())
   const [diffPods, setDiffPods] = useState<PodDiffConfig[]>([])
   const [sidecarPage, setSidecarPage] = useState({
@@ -80,7 +80,8 @@ const BatchUpgradeModal: React.FC<{
   const resetState = () => {
     setWorker(1)
     setIgnoreError(false)
-    setSelectedNode('All Nodes')
+    setForce(false)
+    setSelectedNode('')
     setSelectedPVCName('')
     setSidecarNamespace('')
     setTargetKind('mountPod')
@@ -111,21 +112,17 @@ const BatchUpgradeModal: React.FC<{
     onCancel()
   }
 
-  const nodeItems = allNodes.map((item) => ({ key: item, label: item }))
-
-  const handleNodeSelected: MenuProps['onClick'] = (e) => {
-    const selectedItem = nodeItems.find((item) => item.key === e.key)
-    setSelectedNode(selectedItem?.label || '')
-  }
-
-  const menuProps = {
-    items: nodeItems,
-    onClick: handleNodeSelected,
-  }
+  const nodeOptions = allNodes.map((item) => ({ value: item }))
 
   useEffect(() => {
-    setUniqueId(selectedPVC?.UniqueId || '')
-  }, [selectedPVC])
+    // keep uniqueId in sync with the typed PVC selection; reset it when the
+    // typed text no longer matches the resolved PVC to avoid upgrading all
+    // PVCs with a stale uniqueId
+    const resolved = selectedPVC?.PVC
+      ? `${selectedPVC.PVC.metadata?.namespace}/${selectedPVC.PVC.metadata?.name}`
+      : ''
+    setUniqueId(resolved === selectedPVCName ? selectedPVC?.UniqueId || '' : '')
+  }, [selectedPVC, selectedPVCName])
 
   useEffect(() => {
     if (targetKind === 'sidecar') {
@@ -147,10 +144,11 @@ const BatchUpgradeModal: React.FC<{
     ])
   }, [nodes])
 
+  const pvcResolved = selectedPVCName.trim() === '' || uniqueId !== ''
   const canStart =
     targetKind === 'sidecar'
-      ? sidecarNamespace.trim() !== '' && (sidecarTargets?.total || 0) > 0
-      : diffPods.length > 0
+      ? sidecarNamespace.trim() !== '' && ((sidecarTargets?.total || 0) > 0 || force)
+      : pvcResolved && (diffPods.length > 0 || force)
 
   return (
     <>
@@ -161,14 +159,21 @@ const BatchUpgradeModal: React.FC<{
         className="batch-upgrade-modal"
         open={modalOpen}
         footer={() => (
-          <Button
-            disabled={!canStart}
-            type="primary"
-            key="start"
-            onClick={handleStartClick}
-          >
-            <FormattedMessage id="start" />
-          </Button>
+          <Space>
+            <Checkbox checked={force} onChange={(e) => setForce(e.target.checked)}>
+              <Tooltip title={<FormattedMessage id="forceUpgradeHint" />}>
+                <FormattedMessage id="forceUpgrade" />
+              </Tooltip>
+            </Checkbox>
+            <Button
+              disabled={!canStart}
+              type="primary"
+              key="start"
+              onClick={handleStartClick}
+            >
+              <FormattedMessage id="start" />
+            </Button>
+          </Space>
         )}
       >
         <ProCard>
@@ -222,23 +227,51 @@ const BatchUpgradeModal: React.FC<{
                 <AutoComplete
                   key="select pvc"
                   style={{ width: 200 }}
+                  value={selectedPVCName}
                   options={getAllPVCs(pvcs?.pvcs || [])}
                   filterOption={(inputValue, option) =>
                     option!.value
                       .toUpperCase()
                       .indexOf(inputValue.toUpperCase()) !== -1
                   }
+                  notFoundContent={pvcsLoading ? null : undefined}
+                  popupRender={(menu) => (
+                    <>
+                      {pvcsLoading && (
+                        <div style={{ padding: 8, textAlign: 'center' }}>
+                          <Spin size="small" />
+                        </div>
+                      )}
+                      {menu}
+                    </>
+                  )}
                   placeholder={<FormattedMessage id="selectPVC" />}
-                  onSelect={setSelectedPVCName}
+                  onChange={(value) => setSelectedPVCName(value || '')}
                 />
-                <Dropdown key="select node" menu={menuProps}>
-                  <Button>
-                    <Space>
-                      {selectedNode || 'All Nodes'}
-                      <DownOutlined />
-                    </Space>
-                  </Button>
-                </Dropdown>
+                <AutoComplete
+                  key="select node"
+                  style={{ width: 200 }}
+                  value={selectedNode}
+                  options={nodeOptions}
+                  filterOption={(inputValue, option) =>
+                    (String(option?.value || ''))
+                      .toUpperCase()
+                      .indexOf(inputValue.toUpperCase()) !== -1
+                  }
+                  notFoundContent={nodesLoading ? null : undefined}
+                  popupRender={(menu) => (
+                    <>
+                      {nodesLoading && (
+                        <div style={{ padding: 8, textAlign: 'center' }}>
+                          <Spin size="small" />
+                        </div>
+                      )}
+                      {menu}
+                    </>
+                  )}
+                  placeholder="All Nodes"
+                  onChange={(value) => setSelectedNode(value || '')}
+                />
                 <Checkbox
                   key="ignore error"
                   checked={ignoreError}
