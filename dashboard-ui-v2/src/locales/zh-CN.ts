@@ -439,4 +439,6 @@ export default {
   cacheDir: '缓存路径',
   configNotFound: 'Config 不存在，请先安装。',
   smoothUpgradeDisabled: '平滑升级已被禁用。',
+  forceUpgrade: '强制升级',
+  forceUpgradeHint: '不等待预览结果，立即创建升级任务',
 }
