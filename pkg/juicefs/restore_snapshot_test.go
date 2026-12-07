@@ -330,6 +330,38 @@ func TestRestoreSnapshot_TerminatingExistingJobReturnsError(t *testing.T) {
 	}
 }
 
+func TestRestoreSnapshot_CompletedTerminatingJobSucceeds(t *testing.T) {
+	j, fakeClient := newTestJuicefsForRestore(t)
+	ctx := context.Background()
+
+	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
+	sourceVol := "pvc-source"
+	targetVol := "pvc-target-completed-terminating"
+	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
+
+	now := metav1.Now()
+	completedTerminatingJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              jobName,
+			Namespace:         config.Namespace,
+			DeletionTimestamp: &now,
+		},
+		Status: batchv1.JobStatus{
+			Succeeded: 1,
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, completedTerminatingJob, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to seed completed terminating job: %v", err)
+	}
+
+	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err != nil {
+		t.Fatalf("expected completed terminating job to succeed, got: %v", err)
+	}
+}
+
 func TestRestoreSnapshot_DoesNotDeleteReplacedJobOnUIDMismatch(t *testing.T) {
 	j, fakeClient := newTestJuicefsForRestore(t)
 	ctx := context.Background()

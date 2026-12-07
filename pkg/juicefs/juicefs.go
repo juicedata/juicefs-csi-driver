@@ -1128,13 +1128,13 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 				continue
 			}
 
-			if jobStatus.DeletionTimestamp != nil {
-				return errors.Errorf("restore job %s is being deleted", jobName)
-			}
-
 			if resource.IsJobCompleted(jobStatus) || jobStatus.Status.Succeeded > 0 {
 				log.Info("restore job completed successfully", "jobName", jobName)
 				return nil
+			}
+
+			if jobStatus.DeletionTimestamp != nil {
+				return errors.Errorf("restore job %s is being deleted", jobName)
 			}
 
 			if resource.IsJobFailed(jobStatus) {
