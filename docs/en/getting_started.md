@@ -112,9 +112,11 @@ kubectl is the simpler installation method compared to Helm, if you are simply t
      kubectl apply -f https://raw.githubusercontent.com/juicedata/juicefs-csi-driver/master/deploy/k8s_before_v1_18.yaml
      ```
 
+   These manifests install CSI Driver in `kube-system`, not `juicefs-system`. Use `kube-system` in place of `juicefs-system` in later commands.
+
 ## Verify installation {#verify-installation}
 
-Verify all CSI components are up and running:
+Verify all CSI components are up and running (use `-n kube-system` if CSI Driver was installed via kubectl):
 
 ```shell
 $ kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
@@ -290,7 +292,7 @@ sed --in-place --expression='s@enable-leader-election@leader-election@' k8s.yaml
 Uninstalling is the reverse operation of installation. For Helm-installed applications, you can execute the following command:
 
 ```shell
-helm uninstall juicefs-csi-driver
+helm uninstall juicefs-csi-driver -n juicefs-system
 ```
 
 :::note

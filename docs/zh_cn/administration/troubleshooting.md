@@ -54,6 +54,12 @@ KBCTL=kubectl_1 ./csi-doctor.sh debug my-app-pod -n default
 KBCTL=kubectl_2 ./csi-doctor.sh debug my-app-pod -n default
 ```
 
+脚本默认在 `kube-system`（早期版本的安装位置）中查找 JuiceFS CSI 驱动和 Mount Pod。新安装默认使用 `juicefs-system`，此时或安装在其他命名空间时，请在运行下方命令前设置 `JFS_NS`：
+
+```shell
+export JFS_NS=juicefs-system
+```
+
 诊断脚本中最为常用的功能，就是方便地获取 Mount Pod 相关信息。假设应用 Pod 为 `default` 命名空间下的 `my-app-pod`：
 
 ```shell

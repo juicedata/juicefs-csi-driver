@@ -504,7 +504,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: juicefs-csi-node
-  namespace: juicefs-system
+  namespace: kube-system
   ...
 spec:
   ...

@@ -123,9 +123,11 @@ kubectl 是较为简单直接的安装方式，如果你只是希望体验和评
      kubectl apply -f https://raw.githubusercontent.com/juicedata/juicefs-csi-driver/master/deploy/k8s_before_v1_18.yaml
      ```
 
+   上述清单会将 CSI 驱动安装在 `kube-system` 而不是 `juicefs-system`，后续命令中请将 `juicefs-system` 替换为 `kube-system`。
+
 ## 检查部署状态 {#verify-installation}
 
-用下方命令确认 CSI 驱动组件正常运行：
+用下方命令确认 CSI 驱动组件正常运行（如果使用 kubectl 安装，请改用 `-n kube-system`）：
 
 ```shell
 $ kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
@@ -304,7 +306,7 @@ sed --in-place --expression='s@enable-leader-election@leader-election@' k8s.yaml
 删除是安装的逆向操作，对于 Helm 安装的，执行以下命令即可：
 
 ```shell
-helm uninstall juicefs-csi-driver
+helm uninstall juicefs-csi-driver -n juicefs-system
 ```
 
 :::note

@@ -54,6 +54,12 @@ KBCTL=kubectl_1 ./csi-doctor.sh debug my-app-pod -n default
 KBCTL=kubectl_2 ./csi-doctor.sh debug my-app-pod -n default
 ```
 
+The script looks for JuiceFS CSI Driver and Mount Pods in `kube-system` by default, where earlier versions install it. New installations default to `juicefs-system`; for those, or for any other namespace, set `JFS_NS` before running the commands below:
+
+```shell
+export JFS_NS=juicefs-system
+```
+
 A commonly used feature is obtaining Mount Pod information. Assuming application Pod being `my-app-pod` in namespace `default`, to obtain the Mount Pod that accompanies the application Pod:
 
 ```shell
