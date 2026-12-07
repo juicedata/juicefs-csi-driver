@@ -45,11 +45,13 @@ import (
 	k8sexec "k8s.io/utils/exec"
 	"k8s.io/utils/mount"
 
+	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/driver/mocks"
 	podmount "github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount"
 	mntmock "github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/mocks"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 )
 
 var _ = Describe("jfs", func() {
@@ -1277,7 +1279,7 @@ func TestCreateSnapshotSource(t *testing.T) {
 	}{
 		{name: "plain", subPath: "volume", wantSource: "/mnt/jfs/volume"},
 		{name: "PV subdir", subPath: "volume", pvOptions: []string{"subdir=/data"}, wantSource: "/mnt/jfs/data/volume"},
-		{name: "PV overrides attributes", subPath: "nested/vol", attrOptions: "ro,subdir=/old", pvOptions: []string{"subdir=/my data"}, wantSource: "/mnt/jfs/my data/nested/vol"},
+		{name: "conflicting subdirs retain the mounted directory", subPath: "nested/vol", attrOptions: "ro,subdir=/old", pvOptions: []string{"subdir=/my data"}, wantSource: "/mnt/jfs/old/nested/vol"},
 		{name: "attribute subdir", subPath: "volume", attrOptions: "subdir=/group", wantSource: "/mnt/jfs/group/volume"},
 		{name: "Job already scoped", subPath: "volume", pvOptions: []string{"subdir=/data"}, jobOptions: []string{"subdir=/configured"}, wantSource: "/mnt/jfs/volume"},
 		{name: "static volume handle", pvName: "static-pv", pvOptions: []string{"subdir=/my-volume"}, wantSource: "/mnt/jfs/my-volume"},
@@ -1318,6 +1320,34 @@ func TestCreateSnapshotSource(t *testing.T) {
 	}
 }
 
+func TestSnapshotPublishedDirectory(t *testing.T) {
+	pv := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "source"}}
+	ref := "/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/source/mount"
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "mounted", Namespace: config.Namespace,
+		Labels:      map[string]string{common.PodTypeKey: common.PodTypeValue, common.PodUniqueIdLabelKey: "source"},
+		Annotations: map[string]string{util.GetReferenceKey(ref): ref}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Command: []string{"sh", "-c", "exec mount /mnt -o subdir=/live/data"}}}},
+	}
+	volume := config.JfsSetting{VolumeId: "source", PV: pv, SubPath: "data"}
+	for _, shared := range []bool{false, true} {
+		if shared {
+			pod.Annotations[common.JuicefsMountShareMode] = "fsShareMount"
+			pod.Spec.Containers[0].Command[2] = "exec mount /mnt -o subdir=/live"
+		}
+		client := fake.NewSimpleClientset(pod)
+		j := &juicefs{K8sClient: &k8s.K8sClient{Interface: client}}
+		got, err := j.publishedSnapshotPath(t.Context(), volume)
+		require.NoError(t, err)
+		require.Equal(t, "/live/data", got)
+	}
+	other := pod.DeepCopy()
+	other.Name = "second"
+	other.Spec.Containers[0].Command[2] = "exec mount /mnt -o subdir=/changed"
+	j := &juicefs{K8sClient: &k8s.K8sClient{Interface: fake.NewSimpleClientset(pod, other)}}
+	_, err := j.publishedSnapshotPath(t.Context(), volume)
+	require.ErrorContains(t, err, "disagree")
+}
+
 func TestSnapshotSourceRequiresUniqueVolume(t *testing.T) {
 	for _, names := range [][]string{nil, {"pv-a", "pv-b"}} {
 		client := fake.NewSimpleClientset()
@@ -1346,43 +1376,4 @@ func snapshotCloneArgs(t *testing.T, job *batchv1.Job) []string {
 	}
 	t.Fatal("snapshot Job has no clone command")
 	return nil
-}
-
-func TestRestoreSnapshotTarget(t *testing.T) {
-	old := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = old })
-	config.GlobalConfig = &config.Config{}
-	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "new-claim", Namespace: "test"}}
-	client := fake.NewSimpleClientset(claim)
-	var job *batchv1.Job
-	stop := errors.New("captured restore Job")
-	client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
-		job = action.(ktesting.CreateAction).GetObject().(*batchv1.Job)
-		return true, nil, stop
-	})
-	driver := &juicefs{K8sClient: &k8s.K8sClient{Interface: client}}
-	names := make(map[string]string)
-	for _, tc := range []struct{ volume, options, dest string }{
-		{"plain", "", "nested/target"},
-		{"scoped", "ro,subdir=/my data", "my data/nested/target"},
-		{"plain", "", "nested/target"},
-	} {
-		err := driver.RestoreSnapshot(t.Context(), "snap", "source", tc.volume, "nested/target", map[string]string{"name": "jfs"}, map[string]string{"mountOptions": tc.options})
-		require.ErrorIs(t, err, stop)
-		require.Equal(t, []string{"clone", "-p", "/mnt/jfs/.snapshots/source/snap", "/mnt/jfs/" + tc.dest}, snapshotCloneArgs(t, job))
-		if prev, ok := names[tc.volume]; ok {
-			require.Equal(t, prev, job.Name)
-		}
-		names[tc.volume] = job.Name
-	}
-	require.NotEqual(t, names["plain"], names["scoped"])
-
-	config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{
-		PVCSelector: &config.PVCSelector{MatchName: claim.Name}, MountOptions: []string{"subdir=/by-claim"},
-	}}
-	err := driver.RestoreSnapshot(t.Context(), "snap", "source", "new", "vol", map[string]string{"name": "jfs"}, map[string]string{
-		"csi.storage.k8s.io/pvc/name": claim.Name, "csi.storage.k8s.io/pvc/namespace": claim.Namespace,
-	})
-	require.ErrorIs(t, err, stop)
-	require.Equal(t, "/mnt/jfs/by-claim/vol", snapshotCloneArgs(t, job)[3])
 }

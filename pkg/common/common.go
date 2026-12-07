@@ -91,8 +91,6 @@ const (
 	// job labels
 	CanaryJobLabelKey = "juicefs-canary-job"
 
-	PVCNameKey       = "csi.storage.k8s.io/pvc/name"
-	PVCNamespaceKey  = "csi.storage.k8s.io/pvc/namespace"
 	PodInfoName      = "csi.storage.k8s.io/pod.name"
 	PodInfoNamespace = "csi.storage.k8s.io/pod.namespace"
 

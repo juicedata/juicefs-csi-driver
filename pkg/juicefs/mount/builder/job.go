@@ -381,13 +381,20 @@ echo "Mounting JuiceFS..."
 sleep 2
 
 echo "Preparing target directory..."
-mkdir -p "$(dirname "$1")"
-if [ -d "$1" ]; then
-	rmdir "$1"
+# If target exists and is empty, remove it so clone can create it
+# If target has files, clone will fail (which is correct - we shouldn't overwrite)
+if [ -d "/mnt/jfs/%s" ]; then
+	if [ -z "$(ls -A /mnt/jfs/%s)" ]; then
+		echo "Target directory exists but is empty, removing it..."
+		rmdir /mnt/jfs/%s
+	else
+		echo "Target directory exists and has files, aborting!"
+		exit 1
+	fi
 fi
 
 echo "Cloning snapshot to new volume using native juicefs clone..."
-juicefs clone -p /mnt/jfs/.snapshots/%s/%s "$1"
+juicefs clone -p /mnt/jfs/.snapshots/%s/%s /mnt/jfs/%s
 
 echo "=========================================="
 echo "Restore completed successfully!"
@@ -395,10 +402,10 @@ echo "Time: $(date)"
 echo "=========================================="
 
 umount /mnt/jfs -l && rmdir /mnt/jfs || true
-`, snapshotID, sourceVolumeID, targetVolumeID, mountCmd, sourceVolumeID, snapshotID)
+`, snapshotID, sourceVolumeID, targetVolumeID, mountCmd, targetPath, targetPath, targetPath, sourceVolumeID, snapshotID, targetPath)
 
 	cmd := strings.Join([]string{initCmd, restoreCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "restore", snapshotJobPath(targetPath)}
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
 
 	return job
 }
