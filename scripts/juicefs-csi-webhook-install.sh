@@ -744,6 +744,7 @@ spec:
           name: juicefs-config
       - args:
         - --csi-address=$(ADDRESS)
+        - --extra-create-metadata
         - --timeout=60s
         - --leader-election
         - --v=5
@@ -1624,6 +1625,7 @@ spec:
           name: juicefs-config
       - args:
         - --csi-address=$(ADDRESS)
+        - --extra-create-metadata
         - --timeout=60s
         - --leader-election
         - --v=5

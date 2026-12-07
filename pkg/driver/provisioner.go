@@ -333,7 +333,8 @@ func (j *provisionerService) RestoreDataSource(ctx context.Context, pvc *corev1.
 	for k, v := range secret.Data {
 		secrets[k] = string(v)
 	}
-	volCtx := pv.Spec.CSI.VolumeAttributes
+	volCtx := restoreVolumeContext(pv.Spec.CSI.VolumeAttributes, pv.Spec.MountOptions)
+	volCtx[common.PVCNameKey], volCtx[common.PVCNamespaceKey] = pvc.Name, pvc.Namespace
 	return j.juicefs.RestoreSnapshot(ctx, snapshotId, sourceVolumeId, targetVolumeID, targetSubPath, secrets, volCtx)
 }
 

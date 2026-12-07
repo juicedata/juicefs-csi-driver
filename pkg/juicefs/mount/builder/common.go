@@ -264,6 +264,10 @@ func (r *BaseBuilder) getQuotaPath() string {
 
 // genJobCommand generates job command
 func (r *BaseBuilder) getJobCommand(mountOptions []string) string {
+	return r.jobMountCommand(mountOptions, security.EscapeBashStr)
+}
+
+func (r *BaseBuilder) jobMountCommand(mountOptions []string, quoteOptions func(string) string) string {
 	var cmd string
 	options := util.StripReadonlyOption(mountOptions)
 	options = slices.DeleteFunc(options, func(option string) bool {
@@ -272,7 +276,7 @@ func (r *BaseBuilder) getJobCommand(mountOptions []string) string {
 	if r.jfsSetting.IsCe {
 		args := []string{config.CeMountPath, "${metaurl}", "/mnt/jfs"}
 		if len(options) != 0 {
-			args = append(args, "-o", security.EscapeBashStr(strings.Join(options, ",")))
+			args = append(args, "-o", quoteOptions(strings.Join(options, ",")))
 		}
 		cmd = strings.Join(args, " ")
 	} else {
@@ -281,7 +285,7 @@ func (r *BaseBuilder) getJobCommand(mountOptions []string) string {
 			options = append(options, "rsa-key=/root/.rsa/rsa-key.pem")
 		}
 		options = append(options, "background")
-		args = append(args, "-o", security.EscapeBashStr(strings.Join(options, ",")))
+		args = append(args, "-o", quoteOptions(strings.Join(options, ",")))
 		cmd = strings.Join(args, " ")
 	}
 	return util.QuoteForShell(cmd)

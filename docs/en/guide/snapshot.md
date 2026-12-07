@@ -29,7 +29,7 @@ JuiceFS CSI Driver uses the [`juicefs clone`](https://juicefs.com/docs/cloud/ref
 
 - **Create a Snapshot**: The CSI Driver starts a Job to clone the source directory to `.snapshots/<sourceVolumeID>/<snapshotID>` directory. The clone command uses `-p` to preserve file UID, GID, and mode.
 
-- **Restore a Snapshot**: The CSI Driver starts a Job to clone the snapshot directory to the new PV directory.
+- **Restore a Snapshot**: The CSI Driver starts a Job to clone the snapshot directory to the directory mounted by the new PV, using the target volume’s own `subdir` mount option if set. If a PVC selector sets the target subdirectory, the external CSI provisioner needs `--extra-create-metadata` to pass the PVC name and namespace to the driver.
 
 - **Delete a Snapshot**: The CSI Driver starts a Job to delete `.snapshots/<sourceVolumeID>/<snapshotID>` directory.
 

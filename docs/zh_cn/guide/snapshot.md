@@ -29,7 +29,7 @@ JuiceFS CSI Driver 使用 [`juicefs clone`](https://juicefs.com/docs/zh/cloud/re
 
 - **创建快照**：CSI Driver 会启动一个 Job，将源目录克隆到 PV 对应的文件系统的 `.snapshots/<sourceVolumeID>/<snapshotID>` 目录。默认会在 `clone` 命令中带上 `-p`，保留文件的 UID、GID 和权限位。
 
-- **恢复快照**：CSI Driver 会启动一个 Job，将快照目录克隆到新的 PV 目录。
+- **恢复快照**：CSI Driver 会启动一个 Job，将快照目录克隆到新 PV 挂载的目录。如果目标卷配置了 `subdir` 挂载选项，恢复目录位于该子目录下。如果通过 PVC 选择器设置目标子目录，外部 CSI provisioner 需要启用 `--extra-create-metadata`，将 PVC 名称和命名空间传给驱动。
   
 - **删除快照**：CSI Driver 会启动一个 Job，删除 `.snapshots/<sourceVolumeID>/<snapshotID>` 目录。
 

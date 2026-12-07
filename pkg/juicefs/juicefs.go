@@ -18,10 +18,13 @@ package juicefs
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1077,31 +1080,91 @@ func (j *juicefs) CreateSnapshot(ctx context.Context, snapshotID, sourceVolumeID
 	}
 }
 
+func snapshotArchiveRoot(secret *corev1.Secret, source string) (string, error) {
+	var saved config.JfsSetting
+	if err := saved.Load(string(secret.Data["jfsSettings"])); err != nil {
+		return "", fmt.Errorf("invalid settings in snapshot secret %s: %w", secret.Name, err)
+	}
+	if saved.VolumeId != source {
+		return "", fmt.Errorf("snapshot secret %s belongs to a different source volume", secret.Name)
+	}
+	// Older secrets stored the pre-expansion Job options. Snapshot Jobs had an empty MountPath.
+	saved.MountPath = ""
+	root := "/"
+	for _, opt := range saved.Options {
+		if value, ok := config.SubdirOption(opt); ok {
+			root = path.Join("/", config.ReplaceMountPodTemplate(value, saved))
+		}
+	}
+	return root, nil
+}
+
 // RestoreSnapshot restores a volume from a snapshot.
 // It blocks until the restore Job has swapped in the cloned directory.
 func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeID, targetVolumeID string, targetPath string, secrets map[string]string, volCtx map[string]string) error {
 	log := util.GenLog(ctx, jfsLog, "RestoreSnapshot")
 	log.Info("restoring volume from snapshot", "snapshotID", snapshotID, "sourceVolumeID", sourceVolumeID, "targetVolumeID", targetVolumeID)
 
-	// Get proper JfsSetting using Settings method
-	jfsSetting, err := j.Settings(ctx, targetVolumeID, targetVolumeID, "", secrets, nil, nil)
+	if j.K8sClient == nil || len(secrets) == 0 {
+		return errors.New("restore requires Kubernetes and volume credentials")
+	}
+	jfsSetting, err := j.Settings(ctx, sourceVolumeID, sourceVolumeID, "", secrets, nil, nil)
 	if err != nil {
 		return errors.Wrap(err, "failed to get settings")
 	}
 
-	// Use JobBuilder to create snapshot job
-	jobName := fmt.Sprintf("juicefs-restore-%s", snapshotID)
-	// reuse snapshot secret
-	jfsSetting.SecretName = fmt.Sprintf("juicefs-snapshot-%s-secret", snapshotID)
-	jobBuilder := builder.NewJobBuilder(jfsSetting, 0)
-	job := jobBuilder.NewJobForRestore(jobName, snapshotID, sourceVolumeID, targetVolumeID, targetPath)
-
-	log.Info("creating restore job", "jobName", jobName, "sourceVolume", sourceVolumeID, "targetVolume", targetVolumeID, "snapshot", snapshotID)
-	_, err = j.K8sClient.CreateJob(ctx, job)
+	target := *jfsSetting
+	target.VolumeId, target.UniqueId, target.SubPath = targetVolumeID, targetVolumeID, targetPath
+	target.PV, target.PVC = nil, nil
+	if name, ns := volCtx[common.PVCNameKey], volCtx[common.PVCNamespaceKey]; name != "" && ns != "" {
+		target.PVC, err = j.K8sClient.GetPersistentVolumeClaim(ctx, name, ns)
+		if err != nil {
+			return errors.Wrap(err, "failed to get restore target PVC")
+		}
+	}
+	absolute, err := snapshotVolumePath(target, strings.Split(volCtx["mountOptions"], ","), target.PVC == nil)
 	if err != nil {
-		if strings.Contains(err.Error(), "already exists") {
-			log.Info("restore job already exists, waiting for completion")
-		} else {
+		return errors.Wrap(err, "failed to resolve snapshot restore target")
+	}
+	jfsSetting.SecretName = fmt.Sprintf("juicefs-snapshot-%s-secret", snapshotID)
+	secret, err := j.K8sClient.GetSecret(ctx, jfsSetting.SecretName, jfsSetting.Attr.Namespace)
+	if err != nil {
+		return errors.Wrap(err, "failed to read snapshot secret")
+	}
+	archiveRoot, err := snapshotArchiveRoot(secret, sourceVolumeID)
+	if err != nil {
+		return err
+	}
+	targetPath, err = relativeSnapshotPath(archiveRoot, absolute)
+	if err != nil {
+		return errors.Wrap(err, "invalid restore target")
+	}
+	if slices.Contains(strings.Split(targetPath, "/"), ".snapshots") {
+		return errors.New("restore target is inside a snapshot archive directory")
+	}
+
+	key := sha256.Sum256([]byte(snapshotID + "\x00" + targetVolumeID))
+	jobName := fmt.Sprintf("juicefs-restore-%x", key[:16])
+	jobBuilder := builder.NewRestoreJobBuilder(jfsSetting, archiveRoot)
+	job := jobBuilder.NewJobForRestore(jobName, snapshotID, sourceVolumeID, targetVolumeID, targetPath)
+	const identityKey = "juicefs.com/restore-operation"
+	identity := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
+		string(secret.UID), jfsSetting.Source, snapshotID, sourceVolumeID, targetVolumeID, archiveRoot, absolute,
+	}, "\x00"))))
+	job.Annotations = map[string]string{identityKey: identity}
+	legacyName := "juicefs-restore-" + snapshotID
+	legacy, err := j.K8sClient.GetJob(ctx, legacyName, job.Namespace)
+	if err != nil && !k8serrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && jobBuilder.MatchesLegacyRestore(legacy, snapshotID, sourceVolumeID, targetVolumeID, targetPath) {
+		if legacy.Status.Succeeded > 0 {
+			return nil
+		}
+		jobName = legacyName
+	} else {
+		_, err = j.K8sClient.CreateJob(ctx, job)
+		if err != nil && !k8serrors.IsAlreadyExists(err) {
 			return errors.Wrap(err, "failed to create restore job")
 		}
 	}
@@ -1124,6 +1187,9 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 				continue
 			}
 
+			if jobName == job.Name && jobStatus.Annotations[identityKey] != identity {
+				return errors.New("existing restore Job has a different source or destination")
+			}
 			if jobStatus.Status.Succeeded > 0 {
 				log.Info("restore job completed successfully", "jobName", jobName)
 				return nil
