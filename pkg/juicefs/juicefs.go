@@ -54,7 +54,10 @@ const (
 	procMountInfoPath   = "/proc/self/mountinfo"
 )
 
-var jfsLog = klog.NewKlogr().WithName("juicefs")
+var (
+	jfsLog                 = klog.NewKlogr().WithName("juicefs")
+	restoreJobPollInterval = 2 * time.Second
+)
 
 // Interface of juicefs provider
 type Interface interface {
@@ -1089,8 +1092,9 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 		return errors.Wrap(err, "failed to get settings")
 	}
 
-	// Use JobBuilder to create snapshot job
-	jobName := fmt.Sprintf("juicefs-restore-%s", snapshotID)
+	// Scope the restore Job name to both snapshot and target volume so restoring
+	// the same snapshot into multiple volumes does not collide on an existing Job.
+	jobName := builder.GenRestoreJobName(snapshotID, targetVolumeID)
 	// reuse snapshot secret
 	jfsSetting.SecretName = fmt.Sprintf("juicefs-snapshot-%s-secret", snapshotID)
 	jobBuilder := builder.NewJobBuilder(jfsSetting, 0)
@@ -1099,8 +1103,8 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 	log.Info("creating restore job", "jobName", jobName, "sourceVolume", sourceVolumeID, "targetVolume", targetVolumeID, "snapshot", snapshotID)
 	_, err = j.K8sClient.CreateJob(ctx, job)
 	if err != nil {
-		if strings.Contains(err.Error(), "already exists") {
-			log.Info("restore job already exists, waiting for completion")
+		if k8serrors.IsAlreadyExists(err) {
+			log.Info("restore job already exists, waiting for completion", "jobName", jobName)
 		} else {
 			return errors.Wrap(err, "failed to create restore job")
 		}
@@ -1108,37 +1112,55 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 
 	// Wait for job to complete (with timeout)
 	log.Info("waiting for restore job to complete", "jobName", jobName)
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(restoreJobPollInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
-			return errors.Wrap(ctx.Err(), "waiting for restore job to complete")
+		case <-waitCtx.Done():
+			return errors.Wrap(waitCtx.Err(), "waiting for restore job to complete")
 		case <-ticker.C:
-			jobStatus, err := j.K8sClient.GetJob(ctx, jobName, job.Namespace)
+			jobStatus, err := j.K8sClient.GetJob(waitCtx, jobName, job.Namespace)
 			if err != nil {
 				log.Info("waiting for job to be created", "jobName", jobName)
 				continue
 			}
 
-			if jobStatus.Status.Succeeded > 0 {
+			if jobStatus.DeletionTimestamp != nil {
+				return errors.Errorf("restore job %s is being deleted", jobName)
+			}
+
+			if resource.IsJobCompleted(jobStatus) || jobStatus.Status.Succeeded > 0 {
 				log.Info("restore job completed successfully", "jobName", jobName)
 				return nil
 			}
 
-			if jobStatus.Status.Failed > 0 {
-				pods, _ := j.K8sClient.ListPod(ctx, job.Namespace, &metav1.LabelSelector{
+			if resource.IsJobFailed(jobStatus) {
+				var logs string
+				pods, _ := j.K8sClient.ListPod(waitCtx, job.Namespace, &metav1.LabelSelector{
 					MatchLabels: map[string]string{"job": jobName},
 				}, nil)
-				if len(pods) > 0 {
-					logs, _ := j.K8sClient.GetPodLog(ctx, pods[0].Name, pods[0].Namespace, pods[0].Spec.Containers[0].Name)
-					log.Error(nil, "restore job failed", "logs", logs)
-					if logs != "" {
-						return errors.Errorf("restore job failed: %s", logs)
+				for i := range pods {
+					if len(pods[i].Spec.Containers) == 0 {
+						continue
 					}
+					if podLogs, _ := j.K8sClient.GetPodLog(waitCtx, pods[i].Name, pods[i].Namespace, pods[i].Spec.Containers[0].Name); podLogs != "" {
+						logs = podLogs
+						break
+					}
+				}
+				log.Error(nil, "restore job failed", "jobName", jobName, "logs", logs)
+
+				delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				if delErr := j.K8sClient.DeleteJob(delCtx, jobName, job.Namespace); delErr != nil && !k8serrors.IsNotFound(delErr) {
+					log.Error(delErr, "failed to delete failed restore job", "jobName", jobName)
+				}
+				delCancel()
+
+				if logs != "" {
+					return errors.Errorf("restore job failed: %s", logs)
 				}
 				return errors.New("restore job failed")
 			}
