@@ -10,7 +10,7 @@ sidebar_position: 5
 在访问 GitHub 不顺利的环境，运行 Helm 安装命令可能会出错：
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 Error: Get "https://github.com/juicedata/charts/releases/doownload/helm-chart-juicefs-csi-driver-0.20.0/juicefs-csi-driver-0.20.0.tgz": unexpected EOF
 ```
 
@@ -24,7 +24,7 @@ Error: Get "https://github.com/juicedata/charts/releases/doownload/helm-chart-ju
 cd juicefs-csi-driver
 
 # 将安装目标改为 "." 代表安装当前目录的 chart，无需访问 GitHub 下载
-helm upgrade --install juicefs-csi-driver . -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver . -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 ## 搬运镜像 {#copy-images}

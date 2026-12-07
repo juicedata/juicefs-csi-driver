@@ -9,7 +9,7 @@ title: Introduction
 JuiceFS CSI Driver consists of JuiceFS CSI Controller (StatefulSet) and JuiceFS CSI Node Service (DaemonSet), they can be viewed using `kubectl`:
 
 ```shell
-$ kubectl -n kube-system get pod -l app.kubernetes.io/name=juicefs-csi-driver
+$ kubectl -n juicefs-system get pod -l app.kubernetes.io/name=juicefs-csi-driver
 NAME                       READY   STATUS        RESTARTS   AGE
 juicefs-csi-controller-0   2/2     Running       0          141d
 juicefs-csi-node-8rd96     3/3     Running       0          141d

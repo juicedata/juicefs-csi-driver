@@ -32,13 +32,13 @@ When using Helm to manage CSI Driver installations, all cluster-specific configs
 helm repo update
 
 # Assuming the cluster config is saved as values-mycluster.yaml
-helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
 ```
 
 If you have ever [edited the ConfigMap through CSI Dashboard](../guide/dashboard.md#manage-cm-in-dashboard), make sure `globalConfig.manageByHelm: false` is set in `values-mycluster.yaml` before upgrading. It defaults to `true`, in which case `helm upgrade` re-renders the ConfigMap from Helm values and silently overwrites every change made in the dashboard (for example, `mountPodPatch`). Back up the current ConfigMap before upgrading:
 
 ```shell
-kubectl -n kube-system get cm juicefs-csi-driver-config -oyaml > juicefs-csi-driver-config-bak.yaml
+kubectl -n juicefs-system get cm juicefs-csi-driver-config -oyaml > juicefs-csi-driver-config-bak.yaml
 ```
 
 ### Upgrade via kubectl {#kubectl-upgrade}
@@ -125,13 +125,13 @@ kubectl delete -f k8s-online.yaml
 
 # Reinstall with Helm. The configuration of different clusters can be managed using different values.yaml files. For example values-dev.yaml, values-prod.yaml.
 # The CSI Driver has no special requirements for the installation namespace. You can modify it as needed, such as jfs-system.
-helm upgrade --install juicefs-csi-driver . -f values.yaml -n kube-system
+helm upgrade --install juicefs-csi-driver . -f values.yaml -n juicefs-system --create-namespace
 ```
 
 Run these commands, and after reinstallation, immediately observe the startup status of each component of the CSI Driver:
 
 ```shell
-kubectl -n kube-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
+kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
 ```
 
 Wait for all components to be started, and then simply create an application Pod for verification. You can refer to [our demonstration](../guide/pv.md#static-provisioning).
@@ -190,13 +190,13 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: juicefs-csi-node-sa
-    namespace: kube-system
+    namespace: juicefs-system
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: juicefs-csi-node-sa
-  namespace: kube-system
+  namespace: juicefs-system
   labels:
     app.kubernetes.io/name: juicefs-csi-driver
     app.kubernetes.io/instance: juicefs-csi-driver
@@ -206,12 +206,12 @@ metadata:
 #### 2. Change the upgrade strategy of CSI Node Service to `OnDelete`
 
 ```shell
-kubectl -n kube-system patch ds <ds_name> -p '{"spec": {"updateStrategy": {"type": "OnDelete"}}}'
+kubectl -n juicefs-system patch ds <ds_name> -p '{"spec": {"updateStrategy": {"type": "OnDelete"}}}'
 ```
 
 #### 3. Upgrade the CSI Node Service
 
-Save below content as `ds_patch.yaml`, and then run `kubectl -n kube-system patch ds <ds_name> --patch "$(cat ds_patch.yaml)"`.
+Save below content as `ds_patch.yaml`, and then run `kubectl -n juicefs-system patch ds <ds_name> --patch "$(cat ds_patch.yaml)"`.
 
 ```yaml title="ds_patch.yaml"
 spec:
@@ -271,13 +271,13 @@ Do the following on each node:
 1. Delete the CSI Node Service Pod on the current node:
 
    ```shell
-   kubectl -n kube-system delete po juicefs-csi-node-df7m7
+   kubectl -n juicefs-system delete po juicefs-csi-node-df7m7
    ```
 
 2. Verify the re-created CSI Node Service Pod is ready:
 
    ```shell
-   $ kubectl -n kube-system get po -o wide -l app.kubernetes.io/name=juicefs-csi-driver | grep kube-node-2
+   $ kubectl -n juicefs-system get po -o wide -l app.kubernetes.io/name=juicefs-csi-driver | grep kube-node-2
    juicefs-csi-node-6bgc6     3/3     Running   0          60s   172.16.11.11   kube-node-2   <none>           <none>
    ```
 
@@ -287,7 +287,7 @@ Do the following on each node:
 
 #### 5. Upgrade CSI Controller and its role
 
-Save below content as `sts_patch.yaml`, and run `kubectl -n kube-system patch sts <sts_name> --patch "$(cat sts_patch.yaml)"`.
+Save below content as `sts_patch.yaml`, and run `kubectl -n juicefs-system patch sts <sts_name> --patch "$(cat sts_patch.yaml)"`.
 
 ```yaml title="sts_patch.yaml"
 spec:

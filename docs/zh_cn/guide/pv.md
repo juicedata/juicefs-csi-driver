@@ -164,7 +164,7 @@ kind: Secret
 apiVersion: v1
 metadata:
   name: vol-secret-2
-  namespace: kube-system
+  namespace: juicefs-system
 kind: Secret
 ...
 ```
@@ -208,7 +208,7 @@ spec:
     fsType: juicefs
     nodePublishSecretRef:
       name: vol-secret-2
-      namespace: kube-system
+      namespace: juicefs-system
 ```
 
 动态配置（如果你尚不清楚什么是动态配置，先阅读[「动态配置」](#dynamic-provisioning)）：
@@ -233,9 +233,9 @@ metadata:
 provisioner: csi.juicefs.com
 parameters:
   csi.storage.k8s.io/provisioner-secret-name: vol-2
-  csi.storage.k8s.io/provisioner-secret-namespace: kube-system
+  csi.storage.k8s.io/provisioner-secret-namespace: juicefs-system
   csi.storage.k8s.io/node-publish-secret-name: vol-2
-  csi.storage.k8s.io/node-publish-secret-namespace: kube-system
+  csi.storage.k8s.io/node-publish-secret-namespace: juicefs-system
 ```
 
 ### 为 Mount Pod 额外添加文件、环境变量 {#mount-pod-extra-files}

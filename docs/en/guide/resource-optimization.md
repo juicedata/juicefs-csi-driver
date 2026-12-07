@@ -19,10 +19,10 @@ If you already have [Kubernetes Metrics Server](https://github.com/kubernetes-si
 
 ```shell
 # Check Mount Pod resource usage
-kubectl top pod -n kube-system -l app.kubernetes.io/name=juicefs-mount
+kubectl top pod -n juicefs-system -l app.kubernetes.io/name=juicefs-mount
 
 # Check resource usage for CSI Controller and CSI Node, you may adjust their resource definition following the same principle
-kubectl top pod -n kube-system -l app.kubernetes.io/name=juicefs-csi-driver
+kubectl top pod -n juicefs-system -l app.kubernetes.io/name=juicefs-csi-driver
 ```
 
 ### Define resources in ConfigMap {#resources-configmap}
@@ -272,8 +272,8 @@ However, when the Mount Pod is created, if the node resources are insufficient, 
 2. Add the `JUICEFS_MOUNT_PRIORITY_NAME` environment variable to the CSI Node Service, with the value of the PriorityClass name created above, and add environment variable `JUICEFS_MOUNT_PREEMPTION_POLICY` with value `Never` to set the preemption policy for the Mount Pod to Never.
 
    ```shell
-   kubectl -n kube-system set env -c juicefs-plugin daemonset/juicefs-csi-node JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
-   kubectl -n kube-system set env -c juicefs-plugin statefulset/juicefs-csi-controller JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
+   kubectl -n juicefs-system set env -c juicefs-plugin daemonset/juicefs-csi-node JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
+   kubectl -n juicefs-system set env -c juicefs-plugin statefulset/juicefs-csi-controller JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
    ```
 
 ## Share Mount Pod for the same StorageClass {#share-mount-pod-for-the-same-storageclass}
@@ -287,7 +287,7 @@ By default, Mount Pod is only shared when multiple application Pods are using a 
 To enable Mount Pod sharing for the same StorageClass, add the `STORAGE_CLASS_SHARE_MOUNT` environment variable to the CSI Node Service:
 
 ```shell
-kubectl -n kube-system set env -c juicefs-plugin daemonset/juicefs-csi-node STORAGE_CLASS_SHARE_MOUNT=true
+kubectl -n juicefs-system set env -c juicefs-plugin daemonset/juicefs-csi-node STORAGE_CLASS_SHARE_MOUNT=true
 ```
 
 Or when installing with Helm, add the following configuration in `values.yaml`:
@@ -308,7 +308,7 @@ If you want to further reduce overhead, you can have all PVs using the same Juic
 To reuse Mount Pods for the same file system PV, you need to add the `FS_SHARE_MOUNT` environment variable to the CSI Node Service:
 
 ```shell
-kubectl -n kube-system set env -c juicefs-plugin daemonset/juicefs-csi-node FS_SHARE_MOUNT=true
+kubectl -n juicefs-system set env -c juicefs-plugin daemonset/juicefs-csi-node FS_SHARE_MOUNT=true
 ```
 
 Or when installing with Helm, add the following configuration to `values.yaml`:
@@ -491,7 +491,7 @@ node:
 Install JuiceFS CSI Driver:
 
 ```bash
-helm install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values.yaml
+helm install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values.yaml
 ```
 
 #### Install via kubectl
@@ -503,7 +503,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: juicefs-csi-node
-  namespace: kube-system
+  namespace: juicefs-system
   ...
 spec:
   ...

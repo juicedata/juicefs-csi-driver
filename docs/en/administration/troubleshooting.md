@@ -59,7 +59,7 @@ A commonly used feature is obtaining Mount Pod information. Assuming application
 ```shell
 # Get Mount Pod for specified application Pod
 $ ./csi-doctor.sh get-mount my-app-pod
-kube-system juicefs-ubuntu-node-2-pvc-b94bd312-f5f7-4f46-afdb-2d1bc20371b5-whrrym
+juicefs-system juicefs-ubuntu-node-2-pvc-b94bd312-f5f7-4f46-afdb-2d1bc20371b5-whrrym
 
 # Get all application Pods that's sharing the specified Mount Pod
 $ ./csi-doctor.sh get-app juicefs-ubuntu-node-2-pvc-b94bd312-f5f7-4f46-afdb-2d1bc20371b5-whrrym
@@ -102,12 +102,12 @@ If no error appears in PVC events, we'll need to check if CSI Controller is aliv
 
 ```shell
 # Check CSI Controller aliveness
-$ kubectl -n kube-system get po -l app=juicefs-csi-controller
+$ kubectl -n juicefs-system get po -l app=juicefs-csi-controller
 NAME                       READY   STATUS    RESTARTS   AGE
 juicefs-csi-controller-0   3/3     Running   0          8d
 
 # Check CSI Controller logs
-$ kubectl -n kube-system logs juicefs-csi-controller-0 juicefs-plugin
+$ kubectl -n juicefs-system logs juicefs-csi-controller-0 juicefs-plugin
 ```
 
 ### application Pod failure
@@ -145,19 +145,19 @@ APP_POD_NAME=example-app-xxx-xxx
 NODE_NAME=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}')
 
 # Print all CSI Node pods
-kubectl -n kube-system get po -l app=juicefs-csi-node
+kubectl -n juicefs-system get po -l app=juicefs-csi-node
 
 # Print CSI Node pod closest to the application Pod
-kubectl -n kube-system get po -l app=juicefs-csi-node --field-selector spec.nodeName=$NODE_NAME
+kubectl -n juicefs-system get po -l app=juicefs-csi-node --field-selector spec.nodeName=$NODE_NAME
 
 # Substitute $CSI_NODE_POD with actual CSI Node pod name acquired above
-kubectl -n kube-system logs $CSI_NODE_POD -c juicefs-plugin
+kubectl -n juicefs-system logs $CSI_NODE_POD -c juicefs-plugin
 ```
 
 Or simply use this one-liner to print logs of the relevant CSI Node Pod (the `APP_NS` and `APP_POD_NAME` environment variables need to be set):
 
 ```shell
-kubectl -n kube-system logs $(kubectl -n kube-system get po -o jsonpath='{..metadata.name}' -l app=juicefs-csi-node --field-selector spec.nodeName=$(kubectl get po -o jsonpath='{.spec.nodeName}' -n $APP_NS $APP_POD_NAME)) -c juicefs-plugin
+kubectl -n juicefs-system logs $(kubectl -n juicefs-system get po -o jsonpath='{..metadata.name}' -l app=juicefs-csi-node --field-selector spec.nodeName=$(kubectl get po -o jsonpath='{.spec.nodeName}' -n $APP_NS $APP_POD_NAME)) -c juicefs-plugin
 ```
 
 #### Check Mount Pod {#check-mount-pod}
@@ -168,7 +168,7 @@ You can easily acquire Mount Pod name using the [diagnostic script](#csi-doctor)
 
 ```shell
 # In less complex situations, use below command to print logs for all Mount Pods
-kubectl -n kube-system logs -l app.kubernetes.io/name=juicefs-mount | grep -v "<WARNING>" | grep -v "<INFO>"
+kubectl -n juicefs-system logs -l app.kubernetes.io/name=juicefs-mount | grep -v "<WARNING>" | grep -v "<INFO>"
 
 # application Pod information will be used in below commands, save them as environment variables.
 APP_NS=default  # application Pod namespace
@@ -182,23 +182,23 @@ PV_NAME=$(kubectl -n $APP_NS get pvc $PVC_NAME -o jsonpath='{.spec.volumeName}')
 PV_ID=$(kubectl get pv $PV_NAME -o jsonpath='{.spec.csi.volumeHandle}')
 
 # Find Mount Pod via application Pod
-MOUNT_POD_NAME=$(kubectl -n kube-system get po --field-selector spec.nodeName=$NODE_NAME -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $PV_ID)
+MOUNT_POD_NAME=$(kubectl -n juicefs-system get po --field-selector spec.nodeName=$NODE_NAME -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $PV_ID)
 
 # Check Mount Pod state
-kubectl -n kube-system get po $MOUNT_POD_NAME
+kubectl -n juicefs-system get po $MOUNT_POD_NAME
 
 # Check Mount Pod events
-kubectl -n kube-system describe po $MOUNT_POD_NAME
+kubectl -n juicefs-system describe po $MOUNT_POD_NAME
 
 # Print Mount Pod logs, which contain JuiceFS Client logs.
-kubectl -n kube-system logs $MOUNT_POD_NAME
+kubectl -n juicefs-system logs $MOUNT_POD_NAME
 
 # Print Mount Pod command, an easily ignored troubleshooting step.
 # If you define mount options in an erroneous format, the resulting Mount Pod start-up command will not work correctly.
 kubectl get pod -o jsonpath='{..containers[0].command}' $MOUNT_POD_NAME
 
 # Find all Mount Pod for give PV
-kubectl -n kube-system get po -l app.kubernetes.io/name=juicefs-mount -o wide | grep $PV_ID
+kubectl -n juicefs-system get po -l app.kubernetes.io/name=juicefs-mount -o wide | grep $PV_ID
 ```
 
 Or simply use below one-liners:
@@ -207,10 +207,10 @@ Or simply use below one-liners:
 # APP_NS and APP_POD_NAME environment variables need to be set
 
 # Print Mount Pod name
-kubectl -n kube-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}')
+kubectl -n juicefs-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}')
 
 # Enter the Mount Pod to start a interactive shell
-kubectl -n kube-system exec -it $(kubectl -n kube-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}')) -- bash
+kubectl -n juicefs-system exec -it $(kubectl -n juicefs-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}')) -- bash
 ```
 
 #### Debug Mount Pod {#debug-mount-pod}

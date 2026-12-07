@@ -29,7 +29,7 @@ apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
   name: juicefs-csi
-  namespace: kube-system
+  namespace: juicefs-system
   labels:
     app: juicefs-csi
 spec:

@@ -149,7 +149,7 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      # Set to CSI Driver's namespace, default to kube-system
+      # Set to CSI Driver's namespace, default to juicefs-system
       - <namespace>
   selector:
     matchLabels:
@@ -519,7 +519,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
    name: jfs-pdb
-   namespace: kube-system  # The namespace where JuiceFS CSI is installed
+   namespace: juicefs-system  # The namespace where JuiceFS CSI is installed
 spec:
    minAvailable: "100%"  # Protect Mount Pod during a node drain
    selector:

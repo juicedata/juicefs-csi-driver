@@ -82,7 +82,7 @@ title: 安装
 
    ```shell
    # 不论是初次安装还是后续的配置变更，都可以运行这一行命令达到效果
-   helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+   helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
    ```
 
 推荐将上方的 values 文件进行源码管理，这样一来就算配置不断变化，也能对其进行追溯和回滚。
@@ -128,7 +128,7 @@ kubectl 是较为简单直接的安装方式，如果你只是希望体验和评
 用下方命令确认 CSI 驱动组件正常运行：
 
 ```shell
-$ kubectl -n kube-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
+$ kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
 NAME                       READY   STATUS    RESTARTS   AGE
 juicefs-csi-controller-0   3/3     Running   0          22m
 juicefs-csi-node-v9tzb     3/3     Running   0          14m
@@ -168,7 +168,7 @@ webhook:
 重新安装，令配置生效：
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 :::warning
@@ -247,7 +247,7 @@ mountMode: process
 重新安装，令配置生效：
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 ### kubectl
@@ -311,7 +311,7 @@ helm uninstall juicefs-csi-driver
 Helm 卸载后，全局配置所使用的 ConfigMap `juicefs-csi-driver-config` 不会被自动删除，这是为了避免误删用户的自定义配置。如果确认不再需要，可以手动删除：
 
 ```shell
-kubectl -n kube-system delete configmap juicefs-csi-driver-config
+kubectl -n juicefs-system delete configmap juicefs-csi-driver-config
 ```
 
 :::

@@ -13,7 +13,7 @@ title: 介绍
 JuiceFS CSI 驱动包含以下组件：JuiceFS CSI Controller（StatefulSet）以及 JuiceFS CSI Node Service（DaemonSet），你可以方便地用 `kubectl` 查看：
 
 ```shell
-$ kubectl -n kube-system get pod -l app.kubernetes.io/name=juicefs-csi-driver
+$ kubectl -n juicefs-system get pod -l app.kubernetes.io/name=juicefs-csi-driver
 NAME                       READY   STATUS        RESTARTS   AGE
 juicefs-csi-controller-0   2/2     Running       0          141d
 juicefs-csi-node-8rd96     3/3     Running       0          141d

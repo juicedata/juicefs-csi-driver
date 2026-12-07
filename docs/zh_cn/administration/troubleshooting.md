@@ -59,7 +59,7 @@ KBCTL=kubectl_2 ./csi-doctor.sh debug my-app-pod -n default
 ```shell
 # 获取指定应用 Pod 所用的 Mount Pod
 $ ./csi-doctor.sh get-mount my-app-pod
-kube-system juicefs-ubuntu-node-2-pvc-b94bd312-f5f7-4f46-afdb-2d1bc20371b5-whrrym
+juicefs-system juicefs-ubuntu-node-2-pvc-b94bd312-f5f7-4f46-afdb-2d1bc20371b5-whrrym
 
 # 获取使用指定 Mount Pod 的所有应用 Pod
 $ ./csi-doctor.sh get-app juicefs-ubuntu-node-2-pvc-b94bd312-f5f7-4f46-afdb-2d1bc20371b5-whrrym
@@ -102,12 +102,12 @@ Events:
 
 ```shell
 # 检查 CSI Controller 是否存活
-$ kubectl -n kube-system get po -l app=juicefs-csi-controller
+$ kubectl -n juicefs-system get po -l app=juicefs-csi-controller
 NAME                       READY   STATUS    RESTARTS   AGE
 juicefs-csi-controller-0   3/3     Running   0          8d
 
 # 检查 CSI Controller 日志是否存在异常信息
-$ kubectl -n kube-system logs juicefs-csi-controller-0 juicefs-plugin
+$ kubectl -n juicefs-system logs juicefs-csi-controller-0 juicefs-plugin
 ```
 
 ### 应用 Pod 创建失败
@@ -145,19 +145,19 @@ APP_POD_NAME=example-app-xxx-xxx
 NODE_NAME=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}')
 
 # 打印出所有 CSI Node pods
-kubectl -n kube-system get po -l app=juicefs-csi-node
+kubectl -n juicefs-system get po -l app=juicefs-csi-node
 
 # 打印应用 pod 所在节点的 CSI Node pod
-kubectl -n kube-system get po -l app=juicefs-csi-node --field-selector spec.nodeName=$NODE_NAME
+kubectl -n juicefs-system get po -l app=juicefs-csi-node --field-selector spec.nodeName=$NODE_NAME
 
 # 将下方 $CSI_NODE_POD 替换为上一条命令获取到的 CSI Node pod 名称，检查日志，确认有无异常
-kubectl -n kube-system logs $CSI_NODE_POD -c juicefs-plugin
+kubectl -n juicefs-system logs $CSI_NODE_POD -c juicefs-plugin
 ```
 
 或者直接用一行命令打印出应用 Pod 对应的 CSI Node Pod 日志（需要设置好 `APP_NS` 和 `APP_POD_NAME` 环境变量）：
 
 ```shell
-kubectl -n kube-system logs $(kubectl -n kube-system get po -o jsonpath='{..metadata.name}' -l app=juicefs-csi-node --field-selector spec.nodeName=$(kubectl get po -o jsonpath='{.spec.nodeName}' -n $APP_NS $APP_POD_NAME)) -c juicefs-plugin
+kubectl -n juicefs-system logs $(kubectl -n juicefs-system get po -o jsonpath='{..metadata.name}' -l app=juicefs-csi-node --field-selector spec.nodeName=$(kubectl get po -o jsonpath='{.spec.nodeName}' -n $APP_NS $APP_POD_NAME)) -c juicefs-plugin
 ```
 
 #### 检查 Mount Pod {#check-mount-pod}
@@ -181,14 +181,14 @@ juicefs-app        default      juicefs-k8s-001-pvc-xxx  Running  6s
 # 注意替换最后的 juicefs-app 为实际应用 Pod 名称
 k get po -n default -ojsonpath='{..metadata.uid}{"\n"}' juicefs-app
 # 复制上一条命令打印的 UID，然后在结果中搜索，UID 匹配的记录，就是该应用 Pod 所关联的 Mount Pod
-kubectl get pods -o=custom-columns=NAME:.metadata.name,ANNOTATIONS:.metadata.annotations -l app.kubernetes.io/name=juicefs-mount -n kube-system|grep UID
+kubectl get pods -o=custom-columns=NAME:.metadata.name,ANNOTATIONS:.metadata.annotations -l app.kubernetes.io/name=juicefs-mount -n juicefs-system|grep UID
 
 # 定位到 Mount Pod 以后，查看 Events 和日志
-kubectl -n kube-system describe [Mount Pod Name]
-kubectl -n kube-system logs --all-containers [Mount Pod Name]
+kubectl -n juicefs-system describe [Mount Pod Name]
+kubectl -n juicefs-system logs --all-containers [Mount Pod Name]
 
 # 如果有需要，还可以直接用下方命令打印所有 Mount Pod 错误日志
-kubectl -n kube-system logs -l app.kubernetes.io/name=juicefs-mount | grep -v "<WARNING>" | grep -v "<INFO>"
+kubectl -n juicefs-system logs -l app.kubernetes.io/name=juicefs-mount | grep -v "<WARNING>" | grep -v "<INFO>"
 ```
 
 #### 排查 Mount Pod {#debug-mount-pod}

@@ -27,7 +27,7 @@ If you used `mount pod` mode, follow these steps to troubleshoot:
    # Check kubelet root directory
    ps -ef | grep kubelet | grep root-dir
    # Check the kubelet root directory in the CSI Node configuration
-   kubectl -n kube-system get ds juicefs-csi-node -oyaml | grep csi.juicefs.com
+   kubectl -n juicefs-system get ds juicefs-csi-node -oyaml | grep csi.juicefs.com
    ```
 
 1. If `csi.juicefs.com` already exists in the above `csidrivers` list, that means CSI Driver is installed, the problem is with CSI Node, check its status:
@@ -37,10 +37,10 @@ If you used `mount pod` mode, follow these steps to troubleshoot:
 
       ```shell
       # juicefs-plugin container handls actual CSI Driver work, if it cannot access Kubernetes API, Mount Pod cannot be created
-      kubectl logs -n kube-system juicefs-csi-node-xxx juicefs-plugin --tail 100
+      kubectl logs -n juicefs-system juicefs-csi-node-xxx juicefs-plugin --tail 100
 
       # node-driver-registrar container is in charge of registering csidriver, if there's been an error, it'll show in logs
-      kubectl logs -n kube-system juicefs-csi-node-xxx node-driver-registrar --tail 100
+      kubectl logs -n juicefs-system juicefs-csi-node-xxx node-driver-registrar --tail 100
       ```
 
 1. If all the above checks do not yield a conclusion, it is considered that there is an issue with Kubernetes itself, and you can try restarting kubelet or the node. If the problem still cannot be resolved, you need to seek help from the Kubernetes administrator or service provider.
@@ -164,7 +164,7 @@ APP_NS=default  # application Pod namespace
 APP_POD_NAME=example-app-xxx-xxx
 
 # Obtain Mount Pod name
-MOUNT_POD_NAME=$(kubectl -n kube-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}'))
+MOUNT_POD_NAME=$(kubectl -n juicefs-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}'))
 
 # Obtain Mount Pod start-up command
 # Should look like ["sh","-c","/sbin/mount.juicefs myjfs /jfs/pvc-48a083ec-eec9-45fb-a4fe-0f43e946f4aa -o foreground"]

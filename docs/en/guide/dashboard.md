@@ -30,7 +30,7 @@ dashboard:
 After installation with [Helm](../getting_started.md#helm), you can check the Dashboard Pod status with the following command:
 
 ```shell
-kubectl get po -n kube-system -l app=juicefs-csi-dashboard
+kubectl get po -n juicefs-system -l app=juicefs-csi-dashboard
 ```
 
 ## Service Exposure
@@ -103,10 +103,10 @@ Fill in the Ingress configuration in your cluster configuration, and then you ca
 
 The CSI Driver Helm chart enables HTTP Basic Auth for the Dashboard by default starting with chart version 0.34.0. The default username is `admin`. On first install, Helm generates a 32-character password and stores it in the `juicefs-dashboard-secret` Secret. Helm reuses the stored password on upgrade.
 
-To sign in, read the password from the namespace where you installed the CSI Driver. Replace `kube-system` if you used a different namespace.
+To sign in, read the password from the namespace where you installed the CSI Driver. Replace `juicefs-system` if you used a different namespace.
 
 ```shell
-kubectl -n kube-system get secret juicefs-dashboard-secret -o go-template='{{.data.password | base64decode}}{{"\n"}}'
+kubectl -n juicefs-system get secret juicefs-dashboard-secret -o go-template='{{.data.password | base64decode}}{{"\n"}}'
 ```
 
 If you set `dashboard.auth.existingSecret`, use the `username` and `password` keys from that Secret. To set your own credentials through Helm values, use `dashboard.auth.username` and `dashboard.auth.password`.
@@ -122,7 +122,7 @@ If your cluster is currently managing ConfigMap through Values, you can follow t
 Before performing any operations, back up the current ConfigMap with the following command:
 
 ```shell
-kubectl -n kube-system get cm -oyaml juicefs-csi-driver-config > juicefs-csi-driver-config-bak.yaml
+kubectl -n juicefs-system get cm -oyaml juicefs-csi-driver-config > juicefs-csi-driver-config-bak.yaml
 ```
 
 Make the following settings in your cluster-specific Values:
@@ -137,7 +137,7 @@ globalConfig:
 Then run the Helm command to update the configuration:
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 After the update is complete, access CSI Dashboard, click the "Tools - Settings" button in the left sidebar, and verify that the contents of ConfigMap are displayed correctly in the CSI Dashboard webpage.

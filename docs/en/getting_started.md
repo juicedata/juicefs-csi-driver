@@ -71,7 +71,7 @@ Installation requires Helm 3.1.0 and above, refer to the [Helm Installation Guid
 
     ```shell
     # Use this command for both initial installation, and subsequent config changes
-    helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+    helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
     ```
 
 It's recommended that you include the values file used above in the version control system, so that any changes to the config can be restored.
@@ -117,7 +117,7 @@ kubectl is the simpler installation method compared to Helm, if you are simply t
 Verify all CSI components are up and running:
 
 ```shell
-$ kubectl -n kube-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
+$ kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
 NAME                       READY   STATUS    RESTARTS   AGE
 juicefs-csi-controller-0   3/3     Running   0          22m
 juicefs-csi-node-v9tzb     3/3     Running   0          14m
@@ -157,7 +157,7 @@ webhook:
 Reinstall to apply:
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 :::warning
@@ -233,7 +233,7 @@ mountMode: process
 Reinstall to apply:
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 ### kubectl
@@ -297,7 +297,7 @@ helm uninstall juicefs-csi-driver
 After Helm uninstall, the ConfigMap `juicefs-csi-driver-config` used for global configuration will not be automatically deleted, in order to preserve user's custom configuration. If it is no longer needed, you can manually delete it:
 
 ```shell
-kubectl -n kube-system delete configmap juicefs-csi-driver-config
+kubectl -n juicefs-system delete configmap juicefs-csi-driver-config
 ```
 
 :::

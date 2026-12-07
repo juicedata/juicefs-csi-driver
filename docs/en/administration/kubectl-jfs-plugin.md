@@ -26,7 +26,7 @@ kubectl jfs --help
 
 The plugin uses the current kubeconfig and context by default. Standard kubectl flags such as `--kubeconfig`, `--context`, and `--namespace` are supported. The user running the plugin must have permission to read or modify the corresponding Kubernetes resources.
 
-JuiceFS CSI Driver is installed in `kube-system` by default. If it is installed in another namespace, use `-m` or `--mount-namespace` to specify the CSI Driver namespace:
+JuiceFS CSI Driver is installed in `juicefs-system` by default. If it is installed in another namespace, use `-m` or `--mount-namespace` to specify the CSI Driver namespace:
 
 ```shell
 kubectl jfs -m juicefs-system mount
@@ -69,11 +69,11 @@ kubectl jfs debug pv <pv-name>
 After locating an unhealthy Mount Pod, inspect its events and logs:
 
 ```shell
-kubectl describe pod <mount-pod-name> --namespace kube-system
-kubectl logs <mount-pod-name> --namespace kube-system --all-containers
+kubectl describe pod <mount-pod-name> --namespace juicefs-system
+kubectl logs <mount-pod-name> --namespace juicefs-system --all-containers
 ```
 
-Adjust the namespace if JuiceFS CSI Driver is not installed in `kube-system`.
+Adjust the namespace if JuiceFS CSI Driver is not installed in `juicefs-system`.
 
 ## Collect access logs and warm up the cache
 
@@ -256,7 +256,7 @@ kubectl jfs batch delete <job-name>
 
 A running Job must be paused or stopped before it can be deleted. A paused Job can be resumed or deleted.
 
-If JuiceFS CSI Driver is not installed in `kube-system`, use `-m` to specify its namespace for all batch commands:
+If JuiceFS CSI Driver is not installed in `juicefs-system`, use `-m` to specify its namespace for all batch commands:
 
 ```shell
 kubectl jfs -m juicefs-system batch diff

@@ -26,7 +26,7 @@ kubectl jfs --help
 
 插件默认使用当前 kubeconfig 和 context，并支持 `--kubeconfig`、`--context`、`--namespace` 等 kubectl 通用参数。运行插件的用户需要有权限读取或修改相应的 Kubernetes 资源。
 
-JuiceFS CSI Driver 默认安装在 `kube-system`。如果安装在其他命名空间，使用 `-m` 或 `--mount-namespace` 指定 CSI Driver 所在的命名空间：
+JuiceFS CSI Driver 默认安装在 `juicefs-system`。如果安装在其他命名空间，使用 `-m` 或 `--mount-namespace` 指定 CSI Driver 所在的命名空间：
 
 ```shell
 kubectl jfs -m juicefs-system mount
@@ -69,11 +69,11 @@ kubectl jfs debug pv <pv-name>
 找到异常 Mount Pod 后，可以继续查看其事件和日志：
 
 ```shell
-kubectl describe pod <mount-pod-name> --namespace kube-system
-kubectl logs <mount-pod-name> --namespace kube-system --all-containers
+kubectl describe pod <mount-pod-name> --namespace juicefs-system
+kubectl logs <mount-pod-name> --namespace juicefs-system --all-containers
 ```
 
-如果 CSI Driver 不在 `kube-system`，请相应修改命名空间。
+如果 CSI Driver 不在 `juicefs-system`，请相应修改命名空间。
 
 ## 采集访问日志和预热缓存
 
@@ -256,7 +256,7 @@ kubectl jfs batch delete <job-name>
 
 运行中的 Job 必须先暂停或停止才能删除；暂停的 Job 可以恢复或删除。
 
-如果 CSI Driver 不在 `kube-system`，所有批量升级命令同样需要通过 `-m` 指定其命名空间：
+如果 CSI Driver 不在 `juicefs-system`，所有批量升级命令同样需要通过 `-m` 指定其命名空间：
 
 ```shell
 kubectl jfs -m juicefs-system batch diff

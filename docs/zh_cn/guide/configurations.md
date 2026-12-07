@@ -21,7 +21,7 @@ ConfigMap 的字段较多，直接编辑 YAML 比较繁琐，也容易在缩进�
 如果希望立即生效，可以给 CSI 组件临时添加 Annotation 来触发更新：
 
 ```shell
-kubectl -n kube-system annotate pods -l app.kubernetes.io/name=juicefs-csi-driver useless-annotation=true
+kubectl -n juicefs-system annotate pods -l app.kubernetes.io/name=juicefs-csi-driver useless-annotation=true
 ```
 
 ConfigMap 生效后，后续创建的 Mount Pod 都会应用新的配置，**但已有的 Mount Pod 并不会自动更新！** 根据所修改的项目不同，可能需要重建应用 Pod 或者 Mount Pod，方可令修改生效。请继续阅读下方相关章节了解各自项目具体的生效条件。
@@ -788,7 +788,7 @@ controller:
 再重新部署 JuiceFS CSI 驱动：
 
 ```shell
-helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
 ```
 
 ### kubectl
@@ -798,7 +798,7 @@ helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./v
 手动修改 CSI Controller：
 
 ```shell
-kubectl edit sts -n kube-system juicefs-csi-controller
+kubectl edit sts -n juicefs-system juicefs-csi-controller
 ```
 
 需要修改的部分，已经在下方示范中进行高亮和注释，请参考：
@@ -857,7 +857,7 @@ kubectl edit sts -n kube-system juicefs-csi-controller
 上述操作也可以用下方的一行命令达成，但请注意，**该命令并非幂等，不能重复执行**：
 
 ```shell
-kubectl -n kube-system patch sts juicefs-csi-controller \
+kubectl -n juicefs-system patch sts juicefs-csi-controller \
   --type='json' \
   -p='[{"op": "remove", "path": "/spec/template/spec/containers/1"}, {"op": "replace", "path": "/spec/template/spec/containers/0/args", "value": ["--endpoint=$(CSI_ENDPOINT)", "--logtostderr", "--nodeid=$(NODE_NAME)", "--v=5", "--provisioner=true"]}]'
 ```
@@ -879,7 +879,7 @@ controller:
 再重新部署 JuiceFS CSI 驱动：
 
 ```shell
-helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
 ```
 
 #### kubectl
@@ -887,7 +887,7 @@ helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./v
 手动为 CSI Controller 的 `juicefs-plugin` 容器添加环境变量：
 
 ```shell
-kubectl -n kube-system set env sts/juicefs-csi-controller -c juicefs-plugin PROVISION_WORKER_THREADS=200
+kubectl -n juicefs-system set env sts/juicefs-csi-controller -c juicefs-plugin PROVISION_WORKER_THREADS=200
 ```
 
 ### 使用场景

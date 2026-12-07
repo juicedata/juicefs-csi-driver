@@ -32,7 +32,7 @@ v0.10.0 开始，JuiceFS 客户端与 CSI 驱动进行了分离，升级 CSI 驱
 
   ```shell
   # 根据实际情况修改命名空间和 Release 名称
-  helm get values juicefs-csi-driver -n kube-system > values-mycluster.yaml
+  helm get values juicefs-csi-driver -n juicefs-system > values-mycluster.yaml
   ```
 
 * 打开 `values-mycluster.yaml`，将其与 CSI 驱动默认的 [`values.yaml`](https://github.com/juicedata/charts/blob/main/charts/juicefs-csi-driver/values.yaml) 进行比对，精简删去重复内容，尤其不应包含镜像 Tag。如果你通过复制粘贴的方式生成最初的 `values-mycluster.yaml`，那么会包含如下配置：
@@ -55,14 +55,14 @@ v0.10.0 开始，JuiceFS 客户端与 CSI 驱动进行了分离，升级 CSI 驱
 * 如果曾通过 [CSI Dashboard 修改过 ConfigMap](../guide/dashboard.md#manage-cm-in-dashboard)，升级前请确认 `values-mycluster.yaml` 中设置了 `globalConfig.manageByHelm: false`。该值默认为 `true`，此时 `helm upgrade` 会用 Helm values 重新渲染 ConfigMap，覆盖在 Dashboard 中所做的全部修改（比如 `mountPodPatch`），并且不会给出任何提示。建议升级前先备份当前 ConfigMap：
 
   ```shell
-  kubectl -n kube-system get cm juicefs-csi-driver-config -oyaml > juicefs-csi-driver-config-bak.yaml
+  kubectl -n juicefs-system get cm juicefs-csi-driver-config -oyaml > juicefs-csi-driver-config-bak.yaml
   ```
 
 * 如果你的工作电脑可以顺利访问 `https://juicedata.github.io/charts/`，那么并不需要将 Helm Chart 离线下载到本地，直接运行下方命令就能更新升级：
 
   ```shell
   helm repo update
-  helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+  helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
   ```
 
   如果你的环境属于这种情况，用上方的示范命令升级完毕以后，就可以检查组件状态、核实升级结果，不需要再继续阅读后续步骤。
@@ -106,7 +106,7 @@ v0.10.0 开始，JuiceFS 客户端与 CSI 驱动进行了分离，升级 CSI 驱
   mv temp/juicefs-csi-driver/* juicefs-csi-driver
 
   # 进入 Chart 目录，用本地资源执行升级
-  helm upgrade --install juicefs-csi-driver . -n kube-system -f ./values-mycluster.yaml
+  helm upgrade --install juicefs-csi-driver . -n juicefs-system --create-namespace -f ./values-mycluster.yaml
   ```
 
 ### 通过 kubectl 升级 {#kubectl-upgrade}
@@ -193,13 +193,13 @@ kubectl delete -f k8s-online.yaml
 
 # 用 Helm 重装，不同集群的配置可以用不同的 values.yaml 文件来进行管理，比如 values-dev.yaml, values-prod.yaml。
 # CSI 驱动对安装命名空间没有特殊要求，你可以按需修改，比如 jfs-system。
-helm upgrade --install juicefs-csi-driver . -f values.yaml -n kube-system
+helm upgrade --install juicefs-csi-driver . -f values.yaml -n juicefs-system --create-namespace
 ```
 
 运行这些命令，重装以后，立刻观察 CSI 驱动各组件的启动情况：
 
 ```shell
-kubectl -n kube-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
+kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
 ```
 
 等待所有组件启动完毕，然后简单创建应用 Pod 进行验证，可以参考[我们的示范](../guide/pv.md#static-provisioning)。
@@ -258,13 +258,13 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: juicefs-csi-node-sa
-    namespace: kube-system
+    namespace: juicefs-system
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: juicefs-csi-node-sa
-  namespace: kube-system
+  namespace: juicefs-system
   labels:
     app.kubernetes.io/name: juicefs-csi-driver
     app.kubernetes.io/instance: juicefs-csi-driver
@@ -274,12 +274,12 @@ metadata:
 #### 2. 将 CSI Node Service 的升级策略改成 `OnDelete`
 
 ```shell
-kubectl -n kube-system patch ds <ds_name> -p '{"spec": {"updateStrategy": {"type": "OnDelete"}}}'
+kubectl -n juicefs-system patch ds <ds_name> -p '{"spec": {"updateStrategy": {"type": "OnDelete"}}}'
 ```
 
 #### 3. 升级 CSI Node Service
 
-将以下内容保存成 `ds_patch.yaml`，然后执行 `kubectl -n kube-system patch ds <ds_name> --patch "$(cat ds_patch.yaml)"`。
+将以下内容保存成 `ds_patch.yaml`，然后执行 `kubectl -n juicefs-system patch ds <ds_name> --patch "$(cat ds_patch.yaml)"`。
 
 ```yaml title="ds_patch.yaml"
 spec:
@@ -339,13 +339,13 @@ spec:
 1. 删除当前节点上的 CSI Node Service Pod：
 
    ```shell
-   kubectl -n kube-system delete po juicefs-csi-node-df7m7
+   kubectl -n juicefs-system delete po juicefs-csi-node-df7m7
    ```
 
 2. 确认新的 CSI Node Service Pod 已经 ready：
 
    ```shell
-   $ kubectl -n kube-system get po -o wide -l app.kubernetes.io/name=juicefs-csi-driver | grep kube-node-2
+   $ kubectl -n juicefs-system get po -o wide -l app.kubernetes.io/name=juicefs-csi-driver | grep kube-node-2
    juicefs-csi-node-6bgc6     3/3     Running   0          60s   172.16.11.11   kube-node-2   <none>           <none>
    ```
 
@@ -355,7 +355,7 @@ spec:
 
 #### 5. 升级 CSI Controller 及其 role
 
-将以下内容保存成 `sts_patch.yaml`，然后执行 `kubectl -n kube-system patch sts <sts_name> --patch "$(cat sts_patch.yaml)"`。
+将以下内容保存成 `sts_patch.yaml`，然后执行 `kubectl -n juicefs-system patch sts <sts_name> --patch "$(cat sts_patch.yaml)"`。
 
 ```yaml title="sts_patch.yaml"
 spec:

@@ -30,7 +30,7 @@ dashboard:
 用 [Helm](../getting_started.md#helm) 安装完毕以后，可以用下方命令查看 Dashboard Pod 状态：
 
 ```shell
-kubectl get po -n kube-system -l app=juicefs-csi-dashboard
+kubectl get po -n juicefs-system -l app=juicefs-csi-dashboard
 ```
 
 ## 服务暴露
@@ -103,10 +103,10 @@ dashboard:
 
 从 CSI 驱动 Helm chart 0.34.0 开始，Dashboard 默认启用 HTTP Basic Auth，用户名为 `admin`。首次安装时，Helm 会生成 32 位随机密码，存入名为 `juicefs-dashboard-secret` 的 Secret。升级时会沿用已保存的密码。
 
-登录前，运行以下命令读取密码。如果 CSI 驱动安装在其他命名空间，请将 `kube-system` 替换为实际的命名空间。
+登录前，运行以下命令读取密码。如果 CSI 驱动安装在其他命名空间，请将 `juicefs-system` 替换为实际的命名空间。
 
 ```shell
-kubectl -n kube-system get secret juicefs-dashboard-secret -o go-template='{{.data.password | base64decode}}{{"\n"}}'
+kubectl -n juicefs-system get secret juicefs-dashboard-secret -o go-template='{{.data.password | base64decode}}{{"\n"}}'
 ```
 
 如果配置了 `dashboard.auth.existingSecret`，请使用该 Secret 中的 `username` 和 `password` 登录。也可以在 Helm values 中通过 `dashboard.auth.username` 和 `dashboard.auth.password` 指定用户名和密码。
@@ -122,7 +122,7 @@ kubectl -n kube-system get secret juicefs-dashboard-secret -o go-template='{{.da
 在一切操作之前，先备份好当前 ConfigMap，可以参考下方命令：
 
 ```shell
-kubectl -n kube-system get cm -oyaml juicefs-csi-driver-config > juicefs-csi-driver-config-bak.yaml
+kubectl -n juicefs-system get cm -oyaml juicefs-csi-driver-config > juicefs-csi-driver-config-bak.yaml
 ```
 
 在集群专属的 Values 中进行如下设置：
@@ -137,7 +137,7 @@ globalConfig:
 然后运行 Helm 命令更新配置：
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 更新完毕以后，访问 CSI Dashboard，点击左侧边栏的「工具（Tools）- 设置（Settings）」按钮，核实 ConfigMap 中的内容是否顺利显示在 CSI Dashboard 网页中。
