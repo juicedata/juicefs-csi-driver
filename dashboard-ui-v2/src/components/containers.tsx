@@ -58,6 +58,30 @@ function supportFileTransfer(pod: Pod, container: ContainerStatus) {
   )
 }
 
+// Mirrors execAllowed in pkg/dashboard/pod.go, which enforces it: the terminal is only offered
+// in containers that run the JuiceFS client or the CSI driver, and in juicefs-operator pods.
+function supportExec(pod: Pod, container: ContainerStatus) {
+  // init containers have exited unless they are restartable, which is how native sidecars run
+  const init = pod.spec?.initContainers?.find((c) => c.name === container.name)
+  if (init && init.restartPolicy !== 'Always') return false
+
+  const labels = pod.metadata?.labels ?? {}
+  if (labels['app.kubernetes.io/name'] === 'juicefs-mount') return true
+  if (labels['app.kubernetes.io/managed-by'] === 'juicefs-operator') return true
+  if (
+    labels.app === 'juicefs-csi-node' ||
+    labels.app === 'juicefs-csi-controller'
+  )
+    return true
+  if (labels['done.sidecar.juicefs.com/inject'] !== 'true') return false
+  if (/^jfs-mount(-\d+)?$/.test(container.name)) return true
+  // the VCI serverless sidecar is named jfs-mount-<pvc name>
+  return (
+    pod.metadata?.annotations?.['vke.volcengine.com/burst-to-vci'] ===
+      'enforce' && container.name.startsWith('jfs-mount-')
+  )
+}
+
 const Containers: React.FC<{
   pod: Pod
   containerStatuses?: Array<ContainerStatus>
@@ -125,22 +149,24 @@ const Containers: React.FC<{
                     </Tooltip>
                   )}
                 </LogModal>
-                <XTermModal
-                  namespace={namespace!}
-                  name={name!}
-                  container={record.name}
-                  enableFileTransfer={supportFileTransfer(pod, record)}
-                >
-                  {({ onClick }) => (
-                    <Tooltip title="Exec in container" zIndex={0}>
-                      <Button
-                        className="action-button"
-                        icon={<TerminalIcon />}
-                        onClick={onClick}
-                      />
-                    </Tooltip>
-                  )}
-                </XTermModal>
+                {supportExec(pod, record) ? (
+                  <XTermModal
+                    namespace={namespace!}
+                    name={name!}
+                    container={record.name}
+                    enableFileTransfer={supportFileTransfer(pod, record)}
+                  >
+                    {({ onClick }) => (
+                      <Tooltip title="Exec in container" zIndex={0}>
+                        <Button
+                          className="action-button"
+                          icon={<TerminalIcon />}
+                          onClick={onClick}
+                        />
+                      </Tooltip>
+                    )}
+                  </XTermModal>
+                ) : null}
                 {isMountPod(pod) || isMountContainer(record) ? (
                   <>
                     <LogModal

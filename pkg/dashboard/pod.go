@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/websocket"
@@ -33,6 +34,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/utils"
+	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
 )
 
@@ -298,8 +300,63 @@ func (api *API) execPod() gin.HandlerFunc {
 		namespace := c.Param("namespace")
 		name := c.Param("name")
 		container := c.Param("container")
+		pod, err := api.client.GetPod(c, name, namespace)
+		if err == nil && !execAllowed(pod, container, api.sysNamespace) {
+			err = fmt.Errorf("exec is only allowed in JuiceFS mount pods, CSI node and controller pods, pods managed by juicefs-operator and JuiceFS sidecar containers")
+		}
+		if err != nil {
+			podLog.Info("refuse to exec in pod", "namespace", namespace, "name", name, "container", container, "reason", err.Error())
+			websocket.Handler(func(ws *websocket.Conn) {
+				defer ws.Close()
+				_, _ = ws.Write([]byte(err.Error()))
+			}).ServeHTTP(c.Writer, c.Request)
+			return
+		}
 		api.podSvc.ExecPod(c, namespace, name, container)
 	}
+}
+
+// execAllowed reports whether the dashboard may open a shell in the container. The dashboard
+// can exec into any pod in the cluster, so the terminal is limited to containers that run the
+// JuiceFS client or the CSI driver; other pods, the dashboard itself included, are refused.
+func execAllowed(pod *corev1.Pod, container, sysNamespace string) bool {
+	if !runningContainer(pod, container) {
+		return false
+	}
+	switch {
+	case pod.Labels[common.PodTypeKey] == common.PodTypeValue:
+		return pod.Namespace == sysNamespace
+	case pod.Labels[common.CSINodeLabelKey] == common.CSINodeLabelValue,
+		pod.Labels[common.CSINodeLabelKey] == "juicefs-csi-controller":
+		return pod.Namespace == sysNamespace
+	case pod.Labels["app.kubernetes.io/managed-by"] == "juicefs-operator":
+		// cache group workers, warmup, sync and clean cache pods of juicefs-operator
+		return true
+	case pod.Labels[common.InjectSidecarDone] == common.True:
+		if config.IsSidecarContainerName(container) {
+			return true
+		}
+		// the VCI serverless sidecar is named jfs-mount-<pvc name>
+		return pod.Annotations[builder.VCIANNOKey] == builder.VCIANNOValue &&
+			strings.HasPrefix(container, common.MountContainerName+"-")
+	}
+	return false
+}
+
+// runningContainer reports whether name is a container of the pod that keeps running: a regular
+// container or a restartable init container, which is how native sidecars are injected.
+func runningContainer(pod *corev1.Pod, name string) bool {
+	for _, c := range pod.Spec.Containers {
+		if c.Name == name {
+			return true
+		}
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if c.Name == name {
+			return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
+		}
+	}
+	return false
 }
 
 func (api *API) watchMountPodAccessLog() gin.HandlerFunc {
