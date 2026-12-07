@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/websocket"
@@ -33,6 +34,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/utils"
+	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
 )
 
@@ -318,14 +320,7 @@ func (api *API) execPod() gin.HandlerFunc {
 // can exec into any pod in the cluster, so the terminal is limited to containers that run the
 // JuiceFS client or the CSI driver; other pods, the dashboard itself included, are refused.
 func execAllowed(pod *corev1.Pod, container, sysNamespace string) bool {
-	found := false
-	for _, cn := range pod.Spec.Containers {
-		if cn.Name == container {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !runningContainer(pod, container) {
 		return false
 	}
 	switch {
@@ -338,7 +333,28 @@ func execAllowed(pod *corev1.Pod, container, sysNamespace string) bool {
 		// cache group workers, warmup, sync and clean cache pods of juicefs-operator
 		return true
 	case pod.Labels[common.InjectSidecarDone] == common.True:
-		return config.IsSidecarContainerName(container)
+		if config.IsSidecarContainerName(container) {
+			return true
+		}
+		// the VCI serverless sidecar is named jfs-mount-<pvc name>
+		return pod.Annotations[builder.VCIANNOKey] == builder.VCIANNOValue &&
+			strings.HasPrefix(container, common.MountContainerName+"-")
+	}
+	return false
+}
+
+// runningContainer reports whether name is a container of the pod that keeps running: a regular
+// container or a restartable init container, which is how native sidecars are injected.
+func runningContainer(pod *corev1.Pod, name string) bool {
+	for _, c := range pod.Spec.Containers {
+		if c.Name == name {
+			return true
+		}
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if c.Name == name {
+			return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
+		}
 	}
 	return false
 }

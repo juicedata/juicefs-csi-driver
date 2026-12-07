@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 func TestExecAllowed(t *testing.T) {
@@ -34,6 +35,16 @@ func TestExecAllowed(t *testing.T) {
 	}
 	mountLabels := map[string]string{"app.kubernetes.io/name": "juicefs-mount"}
 	sidecarLabels := map[string]string{"done.sidecar.juicefs.com/inject": "true"}
+	withInit := func(pod *corev1.Pod, name string, restartPolicy *corev1.ContainerRestartPolicy) *corev1.Pod {
+		pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{Name: name, RestartPolicy: restartPolicy})
+		return pod
+	}
+	always := ptr.To(corev1.ContainerRestartPolicyAlways)
+	vciPod := func(containers ...string) *corev1.Pod {
+		pod := newPod("default", sidecarLabels, containers...)
+		pod.Annotations = map[string]string{"vke.volcengine.com/burst-to-vci": "enforce"}
+		return pod
+	}
 
 	tests := []struct {
 		name      string
@@ -53,6 +64,12 @@ func TestExecAllowed(t *testing.T) {
 		{"operator itself", newPod("juicefs-operator", map[string]string{"app.kubernetes.io/name": "juicefs-operator", "app.kubernetes.io/managed-by": "Helm"}, "manager"), "manager", false},
 		{"sidecar container", newPod("default", sidecarLabels, "app", "jfs-mount"), "jfs-mount", true},
 		{"numbered sidecar container", newPod("default", sidecarLabels, "app", "jfs-mount-1"), "jfs-mount-1", true},
+		{"native sidecar container", withInit(newPod("default", sidecarLabels, "app"), "jfs-mount", always), "jfs-mount", true},
+		{"init container named like a sidecar", withInit(newPod("default", sidecarLabels, "app"), "jfs-mount", nil), "jfs-mount", false},
+		{"native sidecar of mount pod", withInit(newPod(sysNamespace, mountLabels, "jfs-mount"), "init", always), "init", true},
+		{"vci sidecar container", vciPod("app", "jfs-mount-data-pvc"), "jfs-mount-data-pvc", true},
+		{"vci-like name without vci annotation", newPod("default", sidecarLabels, "app", "jfs-mount-data-pvc"), "jfs-mount-data-pvc", false},
+		{"app container of vci pod", vciPod("app", "jfs-mount-data-pvc"), "app", false},
 		{"app container next to sidecar", newPod("default", sidecarLabels, "app", "jfs-mount"), "app", false},
 		{"app pod", newPod("default", map[string]string{"app": "web"}, "web"), "web", false},
 		{"system pod", newPod("kube-system", nil, "coredns"), "coredns", false},
