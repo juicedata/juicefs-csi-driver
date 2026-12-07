@@ -67,7 +67,7 @@ Installation requires Helm 3.1.0 and above, refer to the [Helm Installation Guid
        repository: registry.example.com/k8scsi/csi-resizer
    ```
 
-1. Create the `juicefs-system` namespace and allow privileged Pods in it. CSI Controller, CSI Node and Mount Pods run privileged containers with hostPath volumes. Clusters that enforce [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission) by default, such as Talos Linux or RKE2 with the CIS profile, usually exempt only `kube-system` and reject these Pods elsewhere. The label has no effect on other clusters:
+1. If your cluster enforces [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission) by default, such as Talos Linux or RKE2 with the CIS profile, create the `juicefs-system` namespace first and label it privileged. CSI Controller, CSI Node and Mount Pods run privileged containers with hostPath volumes, and such clusters usually exempt only `kube-system`, rejecting these Pods elsewhere:
 
     ```shell
     kubectl create namespace juicefs-system
@@ -78,7 +78,7 @@ Installation requires Helm 3.1.0 and above, refer to the [Helm Installation Guid
 
     ```shell
     # Use this command for both initial installation, and subsequent config changes
-    helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
+    helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
     ```
 
 It's recommended that you include the values file used above in the version control system, so that any changes to the config can be restored.

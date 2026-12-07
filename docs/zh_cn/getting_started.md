@@ -78,7 +78,7 @@ title: 安装
        repository: registry.example.com/k8scsi/csi-resizer
    ```
 
-1. 创建 `juicefs-system` 命名空间，并允许其中运行特权 Pod。CSI Controller、CSI Node 和 Mount Pod 都使用特权容器和 hostPath 卷。默认开启 [Pod Security Admission](https://kubernetes.io/zh-cn/docs/concepts/security/pod-security-admission) 限制的集群（比如 Talos Linux、启用 CIS profile 的 RKE2）通常只豁免 `kube-system`，会在其他命名空间拒绝创建这些 Pod。在其他集群上，该标签没有任何影响：
+1. 如果集群默认开启了 [Pod Security Admission](https://kubernetes.io/zh-cn/docs/concepts/security/pod-security-admission) 限制（比如 Talos Linux、启用 CIS profile 的 RKE2），需要先创建 `juicefs-system` 命名空间并打上 privileged 标签。CSI Controller、CSI Node 和 Mount Pod 都使用特权容器和 hostPath 卷，而这类集群通常只豁免 `kube-system`，会在其他命名空间拒绝创建这些 Pod：
 
    ```shell
    kubectl create namespace juicefs-system
@@ -89,7 +89,7 @@ title: 安装
 
    ```shell
    # 不论是初次安装还是后续的配置变更，都可以运行这一行命令达到效果
-   helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
+   helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
    ```
 
 推荐将上方的 values 文件进行源码管理，这样一来就算配置不断变化，也能对其进行追溯和回滚。
