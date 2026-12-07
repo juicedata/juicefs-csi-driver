@@ -24,7 +24,7 @@ from config import KUBE_SYSTEM, IS_CE, RESOURCE_PREFIX, \
 from model import PVC, PV, Pod, StorageClass, Deployment, Job, Secret
 from util import check_mount_point, wait_dir_empty, wait_dir_not_empty, \
     get_only_mount_pod_name, get_mount_pods, check_pod_ready, check_mount_pod_refs, gen_random_string, get_vol_uuid, \
-    get_voldel_job, check_quota, is_quota_supported, is_quota_support_created, get_config, update_config, wait_get_only_mount_pod_name, check_quota_in_host
+    get_workload_mount_pod, get_voldel_job, check_quota, is_quota_supported, is_quota_support_created, get_config, update_config, wait_get_only_mount_pod_name, check_quota_in_host
 
 
 def test_deployment_using_storage_rw():
@@ -1530,10 +1530,7 @@ def test_dynamic_mount_image():
         unique_id = sc.name
     if test_mode == "fs-mount-share":
         unique_id = FS_NAME
-    mount_pods = get_mount_pods(unique_id)
-    if len(mount_pods.items) != 1:
-        raise Exception("There should be 1 mount pods, [{}] are found.".format(len(mount_pods.items)))
-    mount_pod = mount_pods.items[0]
+    mount_pod = get_workload_mount_pod(unique_id, pod)
     # check mount pod image
     if mount_pod.spec.containers[0].image != mount_image:
         raise Exception("Image of mount pod is not {}".format(mount_image))
@@ -1609,10 +1606,7 @@ def test_static_mount_image():
         raise Exception("mount Point of /jfs/{}/out.txt are not ready within 5 min.".format(volume_id))
 
     LOG.info("Check mount pod image")
-    mount_pods = get_mount_pods(volume_id)
-    if len(mount_pods.items) != 1:
-        raise Exception("There should be 1 mount pods, [{}] are found.".format(len(mount_pods.items)))
-    mount_pod = mount_pods.items[0]
+    mount_pod = get_workload_mount_pod(volume_id, pod)
     # check mount pod image
     if mount_pod.spec.containers[0].image != mount_image:
         raise Exception("Image of mount pod is not {}".format(mount_image))
