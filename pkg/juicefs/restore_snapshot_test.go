@@ -465,3 +465,108 @@ func TestRestoreSnapshot_DoesNotDeleteReplacedJobOnUIDMismatch(t *testing.T) {
 		t.Fatalf("expected surviving job UID %q, got %q", replacementUID, survivingJob.UID)
 	}
 }
+
+func TestRestoreSnapshot_DeletedJobFailsFast(t *testing.T) {
+	j, fakeClient := newTestJuicefsForRestore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
+	sourceVol := "pvc-source"
+	targetVol := "pvc-target-vanished"
+	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
+
+	// Simulate CreateJob observing AlreadyExists for a terminating Job that finishes
+	// deleting before the first GetJob poll (so GetJob returns 404 NotFound).
+	fakeClient.PrependReactor("create", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, k8serrors.NewAlreadyExists(batchv1.Resource("jobs"), jobName)
+	})
+
+	err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected fast-fail not found error, got: %v", err)
+	}
+}
+
+func TestRestoreSnapshot_CollectsLogsOnlyFromObservedFailedJob(t *testing.T) {
+	j, fakeClient := newTestJuicefsForRestore(t)
+	ctx := context.Background()
+
+	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
+	sourceVol := "pvc-source"
+	targetVol := "pvc-target-pod-owner"
+	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
+
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      jobName,
+			Namespace: config.Namespace,
+			UID:       "uid-failed-1",
+		},
+		Status: batchv1.JobStatus{
+			Failed: 4,
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	otherJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      jobName,
+			Namespace: config.Namespace,
+			UID:       "uid-other-2",
+		},
+	}
+	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, failedJob, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to seed failed job: %v", err)
+	}
+
+	foreignPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "pod-a-other-job",
+			Namespace:       config.Namespace,
+			Labels:          map[string]string{"job": jobName},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(otherJob, batchv1.SchemeGroupVersion.WithKind("Job"))},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "other-job-container"}},
+		},
+	}
+	ownedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "pod-b-failed-job",
+			Namespace:       config.Namespace,
+			Labels:          map[string]string{"job": jobName},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(failedJob, batchv1.SchemeGroupVersion.WithKind("Job"))},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "failed-job-container"}},
+		},
+	}
+	if _, err := fakeClient.CoreV1().Pods(config.Namespace).Create(ctx, foreignPod, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to seed foreign pod: %v", err)
+	}
+	if _, err := fakeClient.CoreV1().Pods(config.Namespace).Create(ctx, ownedPod, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to seed owned pod: %v", err)
+	}
+
+	var loggedContainers []string
+	fakeClient.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() == "log" {
+			if generic, ok := action.(k8stesting.GenericAction); ok {
+				if opts, ok := generic.GetValue().(*corev1.PodLogOptions); ok {
+					loggedContainers = append(loggedContainers, opts.Container)
+				}
+			}
+		}
+		return false, nil, nil
+	})
+
+	err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil)
+	if err == nil || !strings.Contains(err.Error(), "fake logs") {
+		t.Fatalf("expected failed restore error with logs, got: %v", err)
+	}
+	if len(loggedContainers) != 1 || loggedContainers[0] != "failed-job-container" {
+		t.Fatalf("expected logs fetched only from failed-job-container, got: %v", loggedContainers)
+	}
+}

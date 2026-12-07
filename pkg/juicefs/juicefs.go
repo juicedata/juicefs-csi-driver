@@ -1124,7 +1124,10 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 		case <-ticker.C:
 			jobStatus, err := j.K8sClient.GetJob(waitCtx, jobName, job.Namespace)
 			if err != nil {
-				log.Info("waiting for job to be created", "jobName", jobName)
+				if k8serrors.IsNotFound(err) {
+					return errors.Errorf("restore job %s not found", jobName)
+				}
+				log.Error(err, "failed to get restore job, retrying", "jobName", jobName)
 				continue
 			}
 
@@ -1144,6 +1147,9 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 				}, nil)
 				for i := range pods {
 					if len(pods[i].Spec.Containers) == 0 {
+						continue
+					}
+					if jobStatus.UID != "" && len(pods[i].OwnerReferences) > 0 && !metav1.IsControlledBy(&pods[i], jobStatus) {
 						continue
 					}
 					if podLogs, _ := j.K8sClient.GetPodLog(waitCtx, pods[i].Name, pods[i].Namespace, pods[i].Spec.Containers[0].Name); podLogs != "" {
