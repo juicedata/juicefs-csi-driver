@@ -1002,25 +1002,24 @@ func (j *juicefs) snapshotSourcePath(ctx context.Context, job *config.JfsSetting
 		return "", errors.New("Kubernetes client is required to resolve the snapshot source")
 	}
 	source := *job
-	pv := source.PV
-	if pv == nil || pv.Spec.CSI == nil || pv.Spec.CSI.Driver != config.DriverName || pv.Spec.CSI.VolumeHandle != job.VolumeId {
-		pvs, err := j.K8sClient.ListPersistentVolumesByVolumeHandle(ctx, job.VolumeId)
-		if err != nil {
-			return "", err
-		}
-		pvs = slices.DeleteFunc(pvs, func(pv corev1.PersistentVolume) bool {
-			return pv.Spec.CSI.Driver != config.DriverName
-		})
-		if len(pvs) != 1 {
-			return "", fmt.Errorf("expected one JuiceFS PV for volume handle %q, found %d", job.VolumeId, len(pvs))
-		}
-		source.PV, source.PVC = &pvs[0], nil
+	pvs, err := j.K8sClient.ListPersistentVolumesByVolumeHandle(ctx, job.VolumeId)
+	if err != nil {
+		return "", err
 	}
-	if claim := source.PV.Spec.ClaimRef; claim != nil && source.PVC == nil {
-		var err error
+	pvs = slices.DeleteFunc(pvs, func(pv corev1.PersistentVolume) bool {
+		return pv.Spec.CSI.Driver != config.DriverName
+	})
+	if len(pvs) != 1 {
+		return "", fmt.Errorf("expected one JuiceFS PV for volume handle %q, found %d", job.VolumeId, len(pvs))
+	}
+	source.PV, source.PVC = &pvs[0], nil
+	if claim := source.PV.Spec.ClaimRef; claim != nil {
 		source.PVC, err = j.K8sClient.GetPersistentVolumeClaim(ctx, claim.Name, claim.Namespace)
 		if err != nil {
 			return "", err
+		}
+		if claim.UID != "" && source.PVC.UID != claim.UID {
+			return "", fmt.Errorf("claim UID changed for PV %s", source.PV.Name)
 		}
 	}
 
@@ -1030,10 +1029,21 @@ func (j *juicefs) snapshotSourcePath(ctx context.Context, job *config.JfsSetting
 		return "", fmt.Errorf("invalid volume subPath %q", source.SubPath)
 	}
 	published, err := j.publishedSnapshotPath(ctx, source)
-	if err != nil || published != "" {
-		return published, err
+	if err != nil {
+		return "", err
 	}
-	return snapshotVolumePath(source, slices.Concat(source.PV.Spec.MountOptions, strings.Split(attrs["mountOptions"], ",")), false)
+	if published == "" {
+		published, err = snapshotVolumePath(source, slices.Concat(source.PV.Spec.MountOptions, strings.Split(attrs["mountOptions"], ",")), false)
+		if err != nil {
+			return "", err
+		}
+	}
+	if source.PVC != nil {
+		if err := j.checkSidecarSnapshotPath(ctx, source.PVC, published); err != nil {
+			return "", err
+		}
+	}
+	return published, nil
 }
 
 func (j *juicefs) publishedSnapshotPath(ctx context.Context, source config.JfsSetting) (string, error) {
@@ -1048,15 +1058,9 @@ func (j *juicefs) publishedSnapshotPath(ctx context.Context, source config.JfsSe
 			if config.GetPVNameFromTarget(ref) != source.PV.Name {
 				continue
 			}
-			options := util.GetMountOptionsOfPod(pod)
-			if len(options) == 0 || strings.ContainsAny(strings.Join(options, ","), "'\"\\$`") {
-				return "", fmt.Errorf("cannot determine mounted directory from Mount Pod %s", pod.Name)
-			}
-			root := "/"
-			for _, opt := range options {
-				if v, ok := config.SubdirOption(opt); ok {
-					root = path.Join("/", v)
-				}
+			root, err := publishedMountRoot(util.GetMountOptionsOfPod(pod))
+			if err != nil {
+				return "", fmt.Errorf("Mount Pod %s: %w", pod.Name, err)
 			}
 			if pod.Annotations[common.JuicefsMountShareMode] != "" {
 				root = path.Join(root, source.SubPath)
@@ -1087,30 +1091,27 @@ func (j *juicefs) CreateSnapshot(ctx context.Context, snapshotID, sourceVolumeID
 	if err != nil {
 		return errors.Wrap(err, "failed to resolve snapshot source")
 	}
-	root, err := config.GlobalConfig.SnapshotSubdir(*jfsSetting, nil, false)
-	if err != nil {
-		return err
-	}
-	sourcePath, err := relativeSnapshotPath(root, absolute)
-	if err != nil {
-		return err
-	}
-	log.Info("creating snapshot", "snapshotID", snapshotID, "sourceVolumeID", sourceVolumeID, "sourcePath", sourcePath)
-	// Use JobBuilder to create snapshot job
 	jobName := fmt.Sprintf("juicefs-snapshot-%s", snapshotID)
 	jfsSetting.SecretName = fmt.Sprintf("%s-secret", jobName)
 	jobBuilder := builder.NewJobBuilder(jfsSetting, 0)
+	job, err := jobBuilder.NewJobForSnapshotVolume(jobName, snapshotID, sourceVolumeID, absolute)
+	if err != nil {
+		return err
+	}
 	secret := jobBuilder.NewSecret()
 	_, err = j.K8sClient.CreateSecret(ctx, &secret)
-	if err != nil {
-		if strings.Contains(err.Error(), "already exists") {
-			log.Info("snapshot secret already exists, reusing it")
-		} else {
-			return errors.Wrap(err, "failed to create snapshot secret")
+	if k8serrors.IsAlreadyExists(err) {
+		existing, err := j.K8sClient.GetSecret(ctx, secret.Name, secret.Namespace)
+		if err != nil {
+			return err
 		}
+		if err := jobBuilder.CheckSnapshotSecret(existing, sourceVolumeID); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return errors.Wrap(err, "failed to create snapshot secret")
 	}
 
-	job := jobBuilder.NewJobForSnapshot(jobName, snapshotID, sourceVolumeID, sourcePath)
 	log.Info("creating snapshot job", "jobName", jobName, "sourceVolume", sourceVolumeID, "snapshot", snapshotID)
 
 	// Create the job and wait for completion

@@ -547,11 +547,15 @@ class Pod:
                     return True
         return False
 
+    def get_pods(self):
+        return client.CoreV1Api().list_namespaced_pod(
+            namespace=self.namespace, label_selector="deployment=" + self.deployment
+        ).items
+
     def get_name(self):
-        v1 = client.CoreV1Api()
-        pods = v1.list_namespaced_pod(namespace=self.namespace, label_selector="deployment=" + self.deployment)
-        if len(pods.items) != 0:
-            return pods.items[0].metadata.name
+        pods = self.get_pods()
+        if pods:
+            return pods[0].metadata.name
 
     def is_deleted(self):
         try:

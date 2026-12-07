@@ -19,6 +19,7 @@ package builder
 import (
 	"crypto/sha256"
 	"fmt"
+	"path"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -294,8 +295,55 @@ func snapshotJobPath(relative string) string {
 
 // NewJobForSnapshot creates a Job to create a snapshot using juicefs clone
 func (r *JobBuilder) NewJobForSnapshot(jobName, snapshotID, sourceVolumeID string, sourcePath string) *batchv1.Job {
-	job := r.newJob(jobName)
+	return r.snapshotJob(r.newJob(jobName), snapshotID, sourceVolumeID, sourcePath)
+}
 
+func (r *JobBuilder) NewJobForSnapshotVolume(jobName, snapshotID, sourceVolumeID, absolute string) (*batchv1.Job, error) {
+	job := r.newJob(jobName)
+	if len(r.jfsSetting.Options) > 0 {
+		r.jfsSetting.Options = strings.Split(strings.Join(r.jfsSetting.Options, ","), ",")
+	}
+	relative, err := relativeSnapshotPath(snapshotMountRoot(r.jfsSetting.Options), absolute)
+	if err != nil {
+		return nil, err
+	}
+	return r.snapshotJob(job, snapshotID, sourceVolumeID, relative), nil
+}
+
+func snapshotMountRoot(options []string) string {
+	root := "/"
+	for _, opt := range options {
+		if v, ok := config.SubdirOption(opt); ok {
+			root = path.Join("/", v)
+		}
+	}
+	return root
+}
+
+func (r *JobBuilder) CheckSnapshotSecret(secret *corev1.Secret, source string) error {
+	var saved config.JfsSetting
+	if err := saved.Load(string(secret.Data["jfsSettings"])); err != nil {
+		return fmt.Errorf("invalid settings in snapshot secret %s: %w", secret.Name, err)
+	}
+	saved.MountPath = ""
+	options := config.ReplaceMountPodTemplate(strings.Join(saved.Options, ","), saved)
+	if saved.VolumeId != source || snapshotMountRoot(strings.Split(options, ",")) != snapshotMountRoot(r.jfsSetting.Options) {
+		return fmt.Errorf("source volume or mount root differs from snapshot secret %s", secret.Name)
+	}
+	return nil
+}
+
+func relativeSnapshotPath(root, absolute string) (string, error) {
+	if root == absolute {
+		return "", fmt.Errorf("volume directory is the root of the snapshot Job mount")
+	}
+	if relative, ok := strings.CutPrefix(absolute, strings.TrimSuffix(root, "/")+"/"); ok {
+		return relative, nil
+	}
+	return "", fmt.Errorf("directory %q is outside the snapshot Job mount %q", absolute, root)
+}
+
+func (r *JobBuilder) snapshotJob(job *batchv1.Job, snapshotID, sourceVolumeID, sourcePath string) *batchv1.Job {
 	// Override TTL and BackoffLimit for snapshot jobs
 	ttlSecond := int32(60)
 	backoffLimit := int32(2)
@@ -307,11 +355,15 @@ func (r *JobBuilder) NewJobForSnapshot(jobName, snapshotID, sourceVolumeID strin
 	job.ObjectMeta.Labels["snapshot"] = snapshotID
 	job.Spec.Template.ObjectMeta.Labels = map[string]string{
 		"app": "juicefs-snapshot",
-		"job": jobName,
+		"job": job.Name,
 	}
 
 	// Generate mount command and modify for snapshot operation
-	mountCmd := r.getJobCommand(r.jfsSetting.Options)
+	args, options := r.jobMountArgs(r.jfsSetting.Options)
+	mountCmd := util.QuoteForShell(strings.Join(args, " "))
+	if len(options) != 0 {
+		mountCmd += ` -o "$2"`
+	}
 	initCmd := r.genInitCommand()
 
 	snapshotCmd := fmt.Sprintf(`
@@ -340,7 +392,7 @@ umount /mnt/jfs -l && rmdir /mnt/jfs || true
 `, snapshotID, sourceVolumeID, mountCmd, sourceVolumeID, sourceVolumeID, snapshotID)
 
 	cmd := strings.Join([]string{initCmd, snapshotCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "snapshot", snapshotJobPath(sourcePath)}
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "snapshot", snapshotJobPath(sourcePath), strings.ReplaceAll(strings.Join(options, ","), "$", "$$")}
 
 	return job
 }

@@ -226,8 +226,10 @@ def get_mount_pods(volume_id):
 
 
 def get_workload_mount_pod(volume_id, workload):
-    api = client.CoreV1Api()
-    app = api.read_namespaced_pod(workload.get_name(), workload.namespace)
+    apps = [pod for pod in workload.get_pods() if pod.metadata.deletion_timestamp is None]
+    if len(apps) != 1 or not apps[0].metadata.uid:
+        raise ValueError("Expected one live workload pod with a UID for {}".format(workload.deployment))
+    app = apps[0]
     ref = "/pods/{}/volumes/kubernetes.io~csi/".format(app.metadata.uid)
     matches = [
         pod for pod in get_mount_pods(volume_id).items
