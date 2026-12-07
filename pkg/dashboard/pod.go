@@ -298,8 +298,49 @@ func (api *API) execPod() gin.HandlerFunc {
 		namespace := c.Param("namespace")
 		name := c.Param("name")
 		container := c.Param("container")
+		pod, err := api.client.GetPod(c, name, namespace)
+		if err == nil && !execAllowed(pod, container, api.sysNamespace) {
+			err = fmt.Errorf("exec is only allowed in JuiceFS mount pods, CSI node and controller pods, pods managed by juicefs-operator and JuiceFS sidecar containers")
+		}
+		if err != nil {
+			podLog.Info("refuse to exec in pod", "namespace", namespace, "name", name, "container", container, "reason", err.Error())
+			websocket.Handler(func(ws *websocket.Conn) {
+				defer ws.Close()
+				_, _ = ws.Write([]byte(err.Error()))
+			}).ServeHTTP(c.Writer, c.Request)
+			return
+		}
 		api.podSvc.ExecPod(c, namespace, name, container)
 	}
+}
+
+// execAllowed reports whether the dashboard may open a shell in the container. The dashboard
+// can exec into any pod in the cluster, so the terminal is limited to containers that run the
+// JuiceFS client or the CSI driver; other pods, the dashboard itself included, are refused.
+func execAllowed(pod *corev1.Pod, container, sysNamespace string) bool {
+	found := false
+	for _, cn := range pod.Spec.Containers {
+		if cn.Name == container {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	switch {
+	case pod.Labels[common.PodTypeKey] == common.PodTypeValue:
+		return pod.Namespace == sysNamespace
+	case pod.Labels[common.CSINodeLabelKey] == common.CSINodeLabelValue,
+		pod.Labels[common.CSINodeLabelKey] == "juicefs-csi-controller":
+		return pod.Namespace == sysNamespace
+	case pod.Labels["app.kubernetes.io/managed-by"] == "juicefs-operator":
+		// cache group workers, warmup, sync and clean cache pods of juicefs-operator
+		return true
+	case pod.Labels[common.InjectSidecarDone] == common.True:
+		return config.IsSidecarContainerName(container)
+	}
+	return false
 }
 
 func (api *API) watchMountPodAccessLog() gin.HandlerFunc {

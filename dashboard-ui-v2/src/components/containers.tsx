@@ -58,6 +58,23 @@ function supportFileTransfer(pod: Pod, container: ContainerStatus) {
   )
 }
 
+// Mirrors execAllowed in pkg/dashboard/pod.go, which enforces it: the terminal is only offered
+// in containers that run the JuiceFS client or the CSI driver, and in juicefs-operator pods.
+function supportExec(pod: Pod, container: ContainerStatus) {
+  const labels = pod.metadata?.labels ?? {}
+  if (labels['app.kubernetes.io/name'] === 'juicefs-mount') return true
+  if (labels['app.kubernetes.io/managed-by'] === 'juicefs-operator') return true
+  if (
+    labels.app === 'juicefs-csi-node' ||
+    labels.app === 'juicefs-csi-controller'
+  )
+    return true
+  return (
+    labels['done.sidecar.juicefs.com/inject'] === 'true' &&
+    /^jfs-mount(-\d+)?$/.test(container.name)
+  )
+}
+
 const Containers: React.FC<{
   pod: Pod
   containerStatuses?: Array<ContainerStatus>
@@ -125,22 +142,24 @@ const Containers: React.FC<{
                     </Tooltip>
                   )}
                 </LogModal>
-                <XTermModal
-                  namespace={namespace!}
-                  name={name!}
-                  container={record.name}
-                  enableFileTransfer={supportFileTransfer(pod, record)}
-                >
-                  {({ onClick }) => (
-                    <Tooltip title="Exec in container" zIndex={0}>
-                      <Button
-                        className="action-button"
-                        icon={<TerminalIcon />}
-                        onClick={onClick}
-                      />
-                    </Tooltip>
-                  )}
-                </XTermModal>
+                {supportExec(pod, record) ? (
+                  <XTermModal
+                    namespace={namespace!}
+                    name={name!}
+                    container={record.name}
+                    enableFileTransfer={supportFileTransfer(pod, record)}
+                  >
+                    {({ onClick }) => (
+                      <Tooltip title="Exec in container" zIndex={0}>
+                        <Button
+                          className="action-button"
+                          icon={<TerminalIcon />}
+                          onClick={onClick}
+                        />
+                      </Tooltip>
+                    )}
+                  </XTermModal>
+                ) : null}
                 {isMountPod(pod) || isMountContainer(record) ? (
                   <>
                     <LogModal
