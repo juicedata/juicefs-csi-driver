@@ -27,9 +27,9 @@ JuiceFS CSI Driver supports the CSI Volume Snapshot feature. You can use the `Vo
 
 JuiceFS CSI Driver uses the [`juicefs clone`](https://juicefs.com/docs/cloud/reference/command_reference/#snapshot) command to implement the snapshot feature.
 
-- **Create a Snapshot**: The CSI Driver starts a Job to clone the source directory to `.snapshots/<sourceVolumeID>/<snapshotID>` directory. The clone command uses `-p` to preserve file UID, GID, and mode.
+- **Create a Snapshot**: The CSI Driver starts a Job to clone the source directory to `.snapshots/<sourceVolumeID>/<snapshotID>` directory. If the source PV sets the `subdir` mount option, the Job clones the volume directory under that subdirectory. The clone command uses `-p` to preserve file UID, GID, and mode.
 
-- **Restore a Snapshot**: The CSI Driver starts a Job to clone the snapshot directory to the new PV directory.
+- **Restore a Snapshot**: The CSI Driver starts a Job to clone the snapshot directory to the directory mounted by the new PV, using the target volume’s own `subdir` mount option if set.
 
 - **Delete a Snapshot**: The CSI Driver starts a Job to delete `.snapshots/<sourceVolumeID>/<snapshotID>` directory.
 

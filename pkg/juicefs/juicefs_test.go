@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,8 +35,13 @@ import (
 	"github.com/golang/mock/gomock"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 	k8sexec "k8s.io/utils/exec"
 	"k8s.io/utils/mount"
 
@@ -1259,4 +1265,124 @@ func Test_juicefs_validTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreateSnapshotSource(t *testing.T) {
+	oldConfig := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = oldConfig })
+	for _, tc := range []struct {
+		name, pvName, subPath, attrOptions string
+		pvOptions, jobOptions              []string
+		wantSource, wantError              string
+	}{
+		{name: "plain", subPath: "volume", wantSource: "/mnt/jfs/volume"},
+		{name: "PV subdir", subPath: "volume", pvOptions: []string{"subdir=/data"}, wantSource: "/mnt/jfs/data/volume"},
+		{name: "PV overrides attributes", subPath: "nested/vol", attrOptions: "ro,subdir=/old", pvOptions: []string{"subdir=/my data"}, wantSource: "/mnt/jfs/my data/nested/vol"},
+		{name: "attribute subdir", subPath: "volume", attrOptions: "subdir=/group", wantSource: "/mnt/jfs/group/volume"},
+		{name: "Job already scoped", subPath: "volume", pvOptions: []string{"subdir=/data"}, jobOptions: []string{"subdir=/configured"}, wantSource: "/mnt/jfs/volume"},
+		{name: "static volume handle", pvName: "static-pv", pvOptions: []string{"subdir=/my-volume"}, wantSource: "/mnt/jfs/my-volume"},
+		{name: "templated subdir", subPath: "vol", jobOptions: []string{"subdir=/base/${SUB_PATH}"}, wantSource: "/mnt/jfs/vol/vol"},
+		{name: "source outside Job mount", subPath: "vol", jobOptions: []string{"subdir=/${SUB_PATH}base"}, wantError: "outside"},
+		{name: "filesystem root", wantError: "root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config.GlobalConfig = &config.Config{MountPodPatch: []config.MountPodPatch{{MountOptions: tc.jobOptions}}}
+			pvName := tc.pvName
+			if pvName == "" {
+				pvName = "volume"
+			}
+			pv := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: pvName}, Spec: corev1.PersistentVolumeSpec{
+				MountOptions: tc.pvOptions,
+				PersistentVolumeSource: corev1.PersistentVolumeSource{CSI: &corev1.CSIPersistentVolumeSource{
+					Driver: config.DriverName, VolumeHandle: "volume",
+					VolumeAttributes: map[string]string{"subPath": tc.subPath, "mountOptions": tc.attrOptions},
+				}},
+			}}
+			client := fake.NewSimpleClientset(pv)
+			stop := errors.New("captured snapshot job")
+			var job *batchv1.Job
+			client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
+				job = action.(ktesting.CreateAction).GetObject().(*batchv1.Job)
+				return true, nil, stop
+			})
+			driver := &juicefs{K8sClient: &k8s.K8sClient{Interface: client}}
+			err := driver.CreateSnapshot(t.Context(), "snap", "volume", map[string]string{"name": "jfs"}, nil)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				require.Nil(t, job)
+				return
+			}
+			require.ErrorIs(t, err, stop)
+			require.Equal(t, []string{"clone", "-p", tc.wantSource, "/mnt/jfs/.snapshots/volume/snap"}, snapshotCloneArgs(t, job))
+		})
+	}
+}
+
+func TestSnapshotSourceRequiresUniqueVolume(t *testing.T) {
+	for _, names := range [][]string{nil, {"pv-a", "pv-b"}} {
+		client := fake.NewSimpleClientset()
+		for _, name := range names {
+			pv := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+			pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{Driver: config.DriverName, VolumeHandle: "shared-id"}
+			_, err := client.CoreV1().PersistentVolumes().Create(t.Context(), pv, metav1.CreateOptions{})
+			require.NoError(t, err)
+		}
+		driver := &juicefs{K8sClient: &k8s.K8sClient{Interface: client}}
+		_, err := driver.snapshotSourcePath(t.Context(), &config.JfsSetting{VolumeId: "shared-id"})
+		require.ErrorContains(t, err, "expected one JuiceFS PV")
+	}
+}
+
+func snapshotCloneArgs(t *testing.T, job *batchv1.Job) []string {
+	t.Helper()
+	cmd := job.Spec.Template.Spec.Containers[0].Command
+	for _, line := range strings.Split(cmd[2], "\n") {
+		if strings.HasPrefix(line, "juicefs clone ") {
+			probe := `juicefs() { printf '%s\n' "$@"; }; ` + line
+			out, err := exec.Command("sh", append([]string{"-c", probe}, cmd[3:]...)...).Output()
+			require.NoError(t, err)
+			return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		}
+	}
+	t.Fatal("snapshot Job has no clone command")
+	return nil
+}
+
+func TestRestoreSnapshotTarget(t *testing.T) {
+	old := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = old })
+	config.GlobalConfig = &config.Config{}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "new-claim", Namespace: "test"}}
+	client := fake.NewSimpleClientset(claim)
+	var job *batchv1.Job
+	stop := errors.New("captured restore Job")
+	client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
+		job = action.(ktesting.CreateAction).GetObject().(*batchv1.Job)
+		return true, nil, stop
+	})
+	driver := &juicefs{K8sClient: &k8s.K8sClient{Interface: client}}
+	names := make(map[string]string)
+	for _, tc := range []struct{ volume, options, dest string }{
+		{"plain", "", "nested/target"},
+		{"scoped", "ro,subdir=/my data", "my data/nested/target"},
+		{"plain", "", "nested/target"},
+	} {
+		err := driver.RestoreSnapshot(t.Context(), "snap", "source", tc.volume, "nested/target", map[string]string{"name": "jfs"}, map[string]string{"mountOptions": tc.options})
+		require.ErrorIs(t, err, stop)
+		require.Equal(t, []string{"clone", "-p", "/mnt/jfs/.snapshots/source/snap", "/mnt/jfs/" + tc.dest}, snapshotCloneArgs(t, job))
+		if prev, ok := names[tc.volume]; ok {
+			require.Equal(t, prev, job.Name)
+		}
+		names[tc.volume] = job.Name
+	}
+	require.NotEqual(t, names["plain"], names["scoped"])
+
+	config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{
+		PVCSelector: &config.PVCSelector{MatchName: claim.Name}, MountOptions: []string{"subdir=/by-claim"},
+	}}
+	err := driver.RestoreSnapshot(t.Context(), "snap", "source", "new", "vol", map[string]string{"name": "jfs"}, map[string]string{
+		"csi.storage.k8s.io/pvc/name": claim.Name, "csi.storage.k8s.io/pvc/namespace": claim.Namespace,
+	})
+	require.ErrorIs(t, err, stop)
+	require.Equal(t, "/mnt/jfs/by-claim/vol", snapshotCloneArgs(t, job)[3])
 }
