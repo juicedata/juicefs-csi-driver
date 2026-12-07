@@ -18,6 +18,7 @@ package juicefs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
@@ -323,5 +327,109 @@ func TestRestoreSnapshot_TerminatingExistingJobReturnsError(t *testing.T) {
 	err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil)
 	if err == nil || !strings.Contains(err.Error(), "being deleted") {
 		t.Fatalf("expected retryable deleting error, got: %v", err)
+	}
+}
+
+func TestRestoreSnapshot_DoesNotDeleteReplacedJobOnUIDMismatch(t *testing.T) {
+	j, fakeClient := newTestJuicefsForRestore(t)
+	ctx := context.Background()
+
+	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
+	sourceVol := "pvc-source"
+	targetVol := "pvc-target-race"
+	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
+
+	const (
+		failedUID      types.UID = "uid-failed-1"
+		replacementUID types.UID = "uid-replacement-2"
+	)
+
+	// Seed a terminally failed Job with failedUID.
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      jobName,
+			Namespace: config.Namespace,
+			UID:       failedUID,
+		},
+		Status: batchv1.JobStatus{
+			Failed: 4,
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, failedJob, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to seed failed job: %v", err)
+	}
+
+	// Simulate an overlapping restore deleting the failed Job and creating a new
+	// running replacement Job while this call is collecting pod logs.
+	replaced := false
+	fakeClient.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if !replaced {
+			replaced = true
+			if err := fakeClient.Tracker().Delete(batchv1.SchemeGroupVersion.WithResource("jobs"), config.Namespace, jobName); err != nil {
+				t.Errorf("failed to delete failed job in race simulation: %v", err)
+			}
+			replacementJob := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      jobName,
+					Namespace: config.Namespace,
+					UID:       replacementUID,
+				},
+				Status: batchv1.JobStatus{
+					Active: 1,
+				},
+			}
+			if err := fakeClient.Tracker().Add(replacementJob); err != nil {
+				t.Errorf("failed to add replacement job in race simulation: %v", err)
+			}
+		}
+		return false, nil, nil
+	})
+
+	// Enforce Kubernetes DeleteOptions.Preconditions.UID semantics on job deletion.
+	var deletePreconditionUID types.UID
+	conflictReturned := false
+	fakeClient.PrependReactor("delete", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		delAction := action.(k8stesting.DeleteAction)
+		opts := delAction.GetDeleteOptions()
+		if opts.Preconditions != nil && opts.Preconditions.UID != nil {
+			deletePreconditionUID = *opts.Preconditions.UID
+			obj, err := fakeClient.Tracker().Get(batchv1.SchemeGroupVersion.WithResource("jobs"), delAction.GetNamespace(), delAction.GetName())
+			if err != nil {
+				return true, nil, err
+			}
+			currentJob := obj.(*batchv1.Job)
+			if currentJob.UID != *opts.Preconditions.UID {
+				conflictReturned = true
+				return true, nil, k8serrors.NewConflict(
+					batchv1.Resource("jobs"),
+					delAction.GetName(),
+					fmt.Errorf("Precondition failed: UID in precondition: %s, UID in object meta: %s", *opts.Preconditions.UID, currentJob.UID),
+				)
+			}
+		}
+		return false, nil, nil
+	})
+
+	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err == nil {
+		t.Fatalf("expected RestoreSnapshot to return error for failed job")
+	}
+
+	if deletePreconditionUID != failedUID {
+		t.Fatalf("expected delete precondition UID %q, got %q", failedUID, deletePreconditionUID)
+	}
+	if !conflictReturned {
+		t.Fatalf("expected UID precondition conflict when deleting replaced job")
+	}
+
+	// Verify the replacement running Job was NOT deleted.
+	survivingJob, err := fakeClient.BatchV1().Jobs(config.Namespace).Get(ctx, jobName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("expected replacement job to survive cleanup, got error: %v", err)
+	}
+	if survivingJob.UID != replacementUID {
+		t.Fatalf("expected surviving job UID %q, got %q", replacementUID, survivingJob.UID)
 	}
 }

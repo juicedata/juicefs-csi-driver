@@ -1154,8 +1154,12 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 				log.Error(nil, "restore job failed", "jobName", jobName, "logs", logs)
 
 				delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-				if delErr := j.K8sClient.DeleteJob(delCtx, jobName, job.Namespace); delErr != nil && !k8serrors.IsNotFound(delErr) {
-					log.Error(delErr, "failed to delete failed restore job", "jobName", jobName)
+				if delErr := j.K8sClient.DeleteJobWithUID(delCtx, jobName, job.Namespace, jobStatus.UID); delErr != nil {
+					if k8serrors.IsConflict(delErr) {
+						log.Info("failed restore job was already replaced, skipping cleanup", "jobName", jobName, "uid", jobStatus.UID)
+					} else if !k8serrors.IsNotFound(delErr) {
+						log.Error(delErr, "failed to delete failed restore job", "jobName", jobName)
+					}
 				}
 				delCancel()
 
