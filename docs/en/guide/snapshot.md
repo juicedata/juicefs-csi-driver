@@ -31,6 +31,8 @@ JuiceFS CSI Driver uses the [`juicefs clone`](https://juicefs.com/docs/cloud/ref
 
 - **Restore a Snapshot**: The CSI Driver starts a Job to clone the snapshot directory to the directory mounted by the new PV, using the target volume’s own `subdir` mount option if set. If a PVC selector sets the target subdirectory, the external CSI provisioner needs `--extra-create-metadata` to pass the PVC name and namespace to the driver. In Community Edition the snapshot and target must belong to the same filesystem. Specify the target `subdir` as its own mount option. When using per-volume `subdir` templates with shared Mount Pods, upgrade the CSI nodes before restoring volumes. Republish volumes that already share a Mount Pod across multiple PVs before renewing that Pod with a per-volume template.
 
+  If a mount patch sets the same `subdir` on every node, omit `nodeSelector`. The sidecar injector skips `nodeSelector: {}` if it has no node labels to match.
+
 - **Delete a Snapshot**: The CSI Driver starts a Job to delete `.snapshots/<sourceVolumeID>/<snapshotID>` directory.
 
 ## Usage

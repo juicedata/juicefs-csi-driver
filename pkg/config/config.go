@@ -354,10 +354,10 @@ func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC
 		}
 		value = path.Join("/", value)
 		if root != "" && root != value {
-			if unknownPVC {
+			if unknownPVC && slices.ContainsFunc(candidates, func(p MountPodPatch) bool { return p.PVCSelector != nil }) {
 				return "", fmt.Errorf("snapshot subdir depends on the publishing node or target PVC: enable --extra-create-metadata on the external CSI provisioner")
 			}
-			return "", fmt.Errorf("snapshot subdir depends on the publishing node")
+			return "", fmt.Errorf("snapshot subdir depends on the publishing node: omit nodeSelector to use the same subdir on every node")
 		}
 		root = value
 	}

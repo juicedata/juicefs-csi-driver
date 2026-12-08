@@ -36,6 +36,7 @@ import (
 	ktesting "k8s.io/client-go/testing"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
+	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 )
 
@@ -69,11 +70,18 @@ juicefs clone -p /mnt/jfs/.snapshots/source/snap /mnt/jfs/destination
 	}
 	legacy := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "juicefs-restore-snap", Namespace: config.Namespace, Labels: map[string]string{"app": "juicefs-restore", "snapshot": "snap"}}, Status: batchv1.JobStatus{Succeeded: 1}}
 	legacy.Spec.Template.Spec.Containers = []corev1.Container{c}
+	sourcePVC := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "source-claim", Namespace: "app"}}
+	sourcePV := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "source"}, Spec: corev1.PersistentVolumeSpec{
+		ClaimRef: &corev1.ObjectReference{Name: sourcePVC.Name, Namespace: sourcePVC.Namespace},
+	}}
 	tests := []struct {
 		name, volume, destination, options string
 		reuse                              bool
 	}{
 		{"same request", "target", "destination", "", true},
+		{"source PVC options", "target", "destination", "", true},
+		{"source PVC options with pair name", "target", "destination", "", true},
+		{"legacy Job mounted another root", "target", "destination", "", false},
 		{"old cache option", "target", "destination", "", true},
 		{"Unicode", "target", "каталог", "", true},
 		{"literal path", "target", "team@v1+build", "", true},
@@ -90,6 +98,17 @@ juicefs clone -p /mnt/jfs/.snapshots/source/snap /mnt/jfs/destination
 			config.GlobalConfig = &config.Config{}
 			oldCmd := &historical.Spec.Template.Spec.Containers[0].Command[2]
 			switch tc.name {
+			case "source PVC options", "source PVC options with pair name", "legacy Job mounted another root":
+				config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{
+					PVCSelector:  &config.PVCSelector{MatchName: sourcePVC.Name},
+					MountOptions: []string{"cache-dir=/source-cache", "debug"},
+				}}
+				if tc.name == "source PVC options with pair name" {
+					historical.Name = builder.GenRestoreJobName("snap", tc.volume)
+				}
+				if tc.name == "legacy Job mounted another root" {
+					*oldCmd = strings.ReplaceAll(*oldCmd, "-o background", "-o subdir=/other,background")
+				}
 			case "old cache option":
 				*oldCmd = strings.ReplaceAll(*oldCmd, "-o background", "-o buffer-size=100,background")
 			case "old mount order":
@@ -99,11 +118,23 @@ juicefs clone -p /mnt/jfs/.snapshots/source/snap /mnt/jfs/destination
 			case "Unicode", "absolute", "literal path":
 				*oldCmd = strings.ReplaceAll(*oldCmd, "/mnt/jfs/destination", "/mnt/jfs/"+tc.destination)
 			}
-			client := fake.NewSimpleClientset(secret, historical)
+			client := fake.NewSimpleClientset(secret, historical, sourcePV, sourcePVC)
 			driver := &juicefs{K8sClient: &k8s.K8sClient{Interface: client}}
 			stop := errors.New("new restore job")
-			client.PrependReactor("create", "jobs", func(ktesting.Action) (bool, runtime.Object, error) { return true, nil, stop })
+			client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
+				if action.(ktesting.CreateAction).GetObject().(*batchv1.Job).Name == historical.Name {
+					return false, nil, nil
+				}
+				return true, nil, stop
+			})
 			err := driver.RestoreSnapshot(t.Context(), "snap", "source", tc.volume, tc.destination, map[string]string{"name": "fs", "token": "test-token", "bucket": "test-bucket"}, map[string]string{"mountOptions": tc.options})
+			if tc.name == "other PVC" || tc.name == "other path" {
+				for _, action := range client.Actions() {
+					if action.Matches("get", "persistentvolumes") {
+						require.NotEqual(t, tc.volume, action.(ktesting.GetAction).GetName())
+					}
+				}
+			}
 			if tc.reuse {
 				require.NoError(t, err)
 			} else {

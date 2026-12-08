@@ -305,6 +305,21 @@ func TestSnapshotSubdirBeforePublication(t *testing.T) {
 	}
 }
 
+func TestSnapshotSubdirWithEmptyNodeSelector(t *testing.T) {
+	cfg := Config{MountPodPatch: []MountPodPatch{{NodeSelector: &metav1.LabelSelector{}, MountOptions: []string{"subdir=/data"}}}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"pool": "worker"}}}
+	assert.Equal(t, []string{"subdir=/data"}, cfg.GenMountPodPatch(JfsSetting{}, false, node).MountOptions)
+	assert.Empty(t, cfg.GenMountPodPatch(JfsSetting{}, false, nil).MountOptions)
+	_, err := cfg.SnapshotSubdir(JfsSetting{}, nil, true)
+	assert.ErrorContains(t, err, "omit nodeSelector")
+
+	cfg.MountPodPatch[0].NodeSelector = nil
+	assert.Equal(t, []string{"subdir=/data"}, cfg.GenMountPodPatch(JfsSetting{}, false, nil).MountOptions)
+	root, err := cfg.SnapshotSubdir(JfsSetting{}, nil, true)
+	assert.NoError(t, err)
+	assert.Equal(t, "/data", root)
+}
+
 func TestGenMountPodPatch(t *testing.T) {
 	testCases := []struct {
 		name          string

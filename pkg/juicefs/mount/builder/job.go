@@ -106,42 +106,53 @@ func legacyMountIdentity(line string) string {
 }
 
 func (r *JobBuilder) MatchesLegacyRestore(job *batchv1.Job, snapshot, source, target, dest string) bool {
+	script := r.LegacyRestoreScript(job, snapshot, source, target, dest)
+	return script != "" && r.MatchesLegacyMount(script)
+}
+
+func (r *JobBuilder) LegacyRestoreScript(job *batchv1.Job, snapshot, source, target, dest string) string {
 	if len(job.Spec.Template.Spec.Containers) != 1 || job.Labels["snapshot"] != snapshot || job.Labels["app"] != "juicefs-restore" {
-		return false
+		return ""
 	}
 	c := &job.Spec.Template.Spec.Containers[0]
 	if len(c.Command) != 3 || c.Command[0] != "sh" || c.Command[1] != "-c" || len(c.Args) != 0 {
-		return false
+		return ""
 	}
 	for _, value := range []string{snapshot, source, target, dest} {
 		if value == "" || strings.IndexFunc(value, func(ch rune) bool {
 			return !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && !unicode.IsMark(ch) && !strings.ContainsRune("/._-+@", ch)
 		}) >= 0 {
-			return false
+			return ""
 		}
 	}
 	lines := strings.Split(c.Command[2], "\n")
 	clonePrefix := fmt.Sprintf("juicefs clone -p /mnt/jfs/.snapshots/%s/%s /mnt/jfs/", source, snapshot)
-	var sameDest, sameMount bool
-	mount := legacyMountIdentity(r.getJobCommand(r.snapshotOptions()))
+	var sameDest bool
 	for _, line := range lines {
 		if arg, ok := strings.CutPrefix(line, clonePrefix); ok && !slices.Contains(strings.Split(arg, "/"), "..") {
 			sameDest = path.Clean("/"+arg) == path.Clean("/"+dest)
 		}
-		if legacyMountIdentity(line) == mount {
-			sameMount = true
-		}
 	}
-	if !slices.Contains(lines, `echo "Target Volume: `+target+`"`) || !sameDest || !sameMount {
-		return false
+	if !slices.Contains(lines, `echo "Target Volume: `+target+`"`) || !sameDest {
+		return ""
 	}
 	for _, vol := range job.Spec.Template.Spec.Volumes {
 		if vol.Secret != nil && vol.Secret.SecretName == r.jfsSetting.SecretName {
-			return true
+			return c.Command[2]
 		}
 	}
 	for _, env := range c.Env {
 		if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == r.jfsSetting.SecretName {
+			return c.Command[2]
+		}
+	}
+	return ""
+}
+
+func (r *JobBuilder) MatchesLegacyMount(script string) bool {
+	expected := legacyMountIdentity(r.getJobCommand(r.snapshotOptions()))
+	for line := range strings.SplitSeq(script, "\n") {
+		if legacyMountIdentity(line) == expected {
 			return true
 		}
 	}
