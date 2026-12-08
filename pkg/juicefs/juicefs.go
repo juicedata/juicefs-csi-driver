@@ -1060,7 +1060,7 @@ func (j *juicefs) publishedSnapshotPath(ctx context.Context, source config.JfsSe
 			}
 			root, err := publishedMountRoot(util.GetMountOptionsOfPod(pod))
 			if err != nil {
-				return "", fmt.Errorf("Mount Pod %s: %w", pod.Name, err)
+				return "", fmt.Errorf("mount root for pod %s: %w", pod.Name, err)
 			}
 			if pod.Annotations[common.JuicefsMountShareMode] != "" {
 				root = path.Join(root, source.SubPath)
