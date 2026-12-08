@@ -73,7 +73,7 @@ func TestCreateVolumeRestoreMountOptions(t *testing.T) {
 	driver := controllerService{juicefs: provider, vols: make(map[string]int64)}
 	req := &csi.CreateVolumeRequest{
 		Name:       "restored",
-		Parameters: map[string]string{"mountOptions": "subdir=/default"},
+		Parameters: map[string]string{"mountOptions": "debug"},
 		VolumeCapabilities: []*csi.VolumeCapability{{
 			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{MountFlags: []string{"subdir=/target"}}},
 			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
@@ -83,10 +83,14 @@ func TestCreateVolumeRestoreMountOptions(t *testing.T) {
 		}},
 	}
 	provider.EXPECT().RestoreSnapshot(gomock.Any(), "snap", "source", "restored", "restored", gomock.Nil(),
-		map[string]string{"mountOptions": "subdir=/target,subdir=/default"}).Return(nil)
+		map[string]string{"mountOptions": "subdir=/target,debug"}).Return(nil)
 	result, err := driver.CreateVolume(t.Context(), req)
 	require.NoError(t, err)
-	require.Equal(t, "subdir=/default", result.Volume.VolumeContext["mountOptions"])
+	require.Equal(t, "debug", result.Volume.VolumeContext["mountOptions"])
+
+	req.VolumeCapabilities[0].GetMount().MountFlags = []string{"debug,subdir=/target"}
+	_, err = driver.CreateVolume(t.Context(), req)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestCreateVolume(t *testing.T) {

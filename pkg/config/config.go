@@ -288,6 +288,25 @@ func SubdirOption(option string) (string, bool) {
 	return strings.TrimSpace(value), ok && strings.TrimSpace(key) == "subdir"
 }
 
+func ValidateRestoreMountOptions(options []string) error {
+	for _, opt := range options {
+		for part := range strings.SplitSeq(opt, ",") {
+			if _, ok := SubdirOption(part); part != opt && ok {
+				return fmt.Errorf("specify subdir as a separate mountOptions entry for the restore target")
+			}
+		}
+	}
+	return nil
+}
+
+func nodeSelectorCovers(later, earlier *metav1.LabelSelector) bool {
+	if later == nil {
+		return true
+	}
+	return earlier != nil && labels.ValidatedSetSelector(later.MatchLabels).Matches(labels.Set(earlier.MatchLabels)) &&
+		(len(later.MatchExpressions) == 0 || reflect.DeepEqual(later.MatchExpressions, earlier.MatchExpressions))
+}
+
 func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC bool) (string, error) {
 	// A snapshot can outlive a publication or be restored before a target node exists.
 	// Keep every possible last matching mountOptions patch until an unconditional one replaces it.
@@ -296,12 +315,9 @@ func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC
 		if len(patch.MountOptions) == 0 || (patch.PVCSelector != nil && !unknownPVC && !patch.matchPVC(setting.PVC)) {
 			continue
 		}
-		if patch.NodeSelector == nil && (patch.PVCSelector == nil || !unknownPVC) {
-			candidates = candidates[:0]
-		}
 		candidates = slices.DeleteFunc(candidates, func(earlier MountPodPatch) bool {
-			return reflect.DeepEqual(earlier.NodeSelector, patch.NodeSelector) &&
-				(!unknownPVC || reflect.DeepEqual(earlier.PVCSelector, patch.PVCSelector))
+			return nodeSelectorCovers(patch.NodeSelector, earlier.NodeSelector) &&
+				(!unknownPVC || patch.PVCSelector == nil || reflect.DeepEqual(earlier.PVCSelector, patch.PVCSelector))
 		})
 		candidates = append(candidates, patch)
 	}
@@ -317,6 +333,9 @@ func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC
 	var root string
 	for _, candidate := range candidates {
 		value, overridden := "", false
+		if err := ValidateRestoreMountOptions(candidate.MountOptions); err != nil {
+			return "", err
+		}
 		for _, opt := range candidate.MountOptions {
 			if v, ok := SubdirOption(opt); ok {
 				value, overridden = v, true

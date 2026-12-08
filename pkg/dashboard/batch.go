@@ -826,12 +826,14 @@ func GenPodDiffs(mountPods []corev1.Pod, shouldDiff bool, pvs []corev1.Persisten
 	var podDiffs []PodDiff
 	for _, pod := range mountPods {
 		po := pod
-		pv := pvMap[po.Annotations[common.UniqueId]]
+		pvName := config.MountPodPVName(&po)
+		pv, pvc := pvMap[pvName], pvcMap[pvName]
+		secret := secretMap[po.Annotations[common.UniqueId]]
 		var custSecret *corev1.Secret
 		if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
 			custSecret = custSecretMap[pv.Spec.CSI.NodePublishSecretRef.Name]
 		}
-		diff, err := DiffConfigWithNode(&po, pv, pvcMap[po.Annotations[common.UniqueId]], secretMap[po.Annotations[common.UniqueId]], custSecret, nodeMap[po.Spec.NodeName])
+		diff, err := DiffConfigWithNode(&po, pv, pvc, secret, custSecret, nodeMap[po.Spec.NodeName])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -839,7 +841,7 @@ func GenPodDiffs(mountPods []corev1.Pod, shouldDiff bool, pvs []corev1.Persisten
 			// no diff config and should diff, skip
 			continue
 		}
-		oldSetting, newSetting, err := config.GetDiffWithNode(&po, pvcMap[po.Annotations[common.UniqueId]], pv, secretMap[po.Annotations[common.UniqueId]], custSecret, nodeMap[po.Spec.NodeName])
+		oldSetting, newSetting, err := config.GetDiffWithNode(&po, pvc, pv, secret, custSecret, nodeMap[po.Spec.NodeName])
 		if err != nil {
 			return nil, nil, err
 		}

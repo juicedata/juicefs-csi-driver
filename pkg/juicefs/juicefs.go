@@ -1080,18 +1080,40 @@ func (j *juicefs) CreateSnapshot(ctx context.Context, snapshotID, sourceVolumeID
 	}
 }
 
-func snapshotArchiveRoot(secret *corev1.Secret, source string) (string, error) {
+func snapshotArchiveRoot(ctx context.Context, secret *corev1.Secret, target *config.JfsSetting) (string, error) {
 	var saved config.JfsSetting
 	if err := saved.Load(string(secret.Data["jfsSettings"])); err != nil {
 		return "", fmt.Errorf("invalid settings in snapshot secret %s: %w", secret.Name, err)
 	}
-	if saved.VolumeId != source {
+	if saved.VolumeId != target.VolumeId {
 		return "", fmt.Errorf("snapshot secret %s belongs to a different source volume", secret.Name)
+	}
+	if saved.IsCe != target.IsCe {
+		return "", errors.New("snapshot and target use different filesystem editions")
+	}
+	if saved.IsCe {
+		if saved.UUID == "" {
+			saved.Source = string(secret.Data["metaurl"])
+			if saved.Source == "" {
+				return "", errors.New("snapshot filesystem metadata URL is missing")
+			}
+			if !strings.Contains(saved.Source, "://") {
+				saved.Source = "redis://" + saved.Source
+			}
+			var err error
+			saved.UUID, err = config.GetJfsVolUUID(ctx, &saved)
+			if err != nil {
+				return "", errors.New("cannot identify the snapshot filesystem")
+			}
+		}
+		if saved.UUID == "" || saved.UUID != target.UUID {
+			return "", errors.New("snapshot and target must use the same JuiceFS filesystem")
+		}
 	}
 	// Older secrets stored the pre-expansion Job options. Snapshot Jobs had an empty MountPath.
 	saved.MountPath = ""
 	root := "/"
-	for _, opt := range saved.Options {
+	for opt := range strings.SplitSeq(strings.Join(saved.Options, ","), ",") {
 		if value, ok := config.SubdirOption(opt); ok {
 			root = path.Join("/", config.ReplaceMountPodTemplate(value, saved))
 		}
@@ -1100,7 +1122,7 @@ func snapshotArchiveRoot(secret *corev1.Secret, source string) (string, error) {
 }
 
 // RestoreSnapshot restores a volume from a snapshot.
-// It blocks until the restore Job has swapped in the cloned directory.
+// It waits for the restore Job to finish cloning the directory.
 func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeID, targetVolumeID string, targetPath string, secrets map[string]string, volCtx map[string]string) error {
 	log := util.GenLog(ctx, jfsLog, "RestoreSnapshot")
 	log.Info("restoring volume from snapshot", "snapshotID", snapshotID, "sourceVolumeID", sourceVolumeID, "targetVolumeID", targetVolumeID)
@@ -1131,7 +1153,7 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 	if err != nil {
 		return errors.Wrap(err, "failed to read snapshot secret")
 	}
-	archiveRoot, err := snapshotArchiveRoot(secret, sourceVolumeID)
+	archiveRoot, err := snapshotArchiveRoot(ctx, secret, jfsSetting)
 	if err != nil {
 		return err
 	}
@@ -1149,7 +1171,7 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 	job := jobBuilder.NewJobForRestore(jobName, snapshotID, sourceVolumeID, targetVolumeID, targetPath)
 	const identityKey = "juicefs.com/restore-operation"
 	identity := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
-		string(secret.UID), jfsSetting.Source, snapshotID, sourceVolumeID, targetVolumeID, archiveRoot, absolute,
+		string(secret.UID), jfsSetting.UUID, snapshotID, sourceVolumeID, targetVolumeID, archiveRoot, absolute,
 	}, "\x00"))))
 	job.Annotations = map[string]string{identityKey: identity}
 	legacyName := "juicefs-restore-" + snapshotID

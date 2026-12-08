@@ -61,9 +61,20 @@ func NewRestoreJobBuilder(setting *config.JfsSetting, mountRoot string) *JobBuil
 }
 
 func (r *JobBuilder) snapshotOptions() []string {
-	options := slices.Clone(r.jfsSetting.Options)
 	if r.mountRoot == "" {
-		return options
+		return slices.Clone(r.jfsSetting.Options)
+	}
+	var options []string
+	for _, group := range r.jfsSetting.Options {
+		options = append(options, strings.Split(group, ",")...)
+	}
+	for _, opt := range slices.Backward(options) {
+		if value, ok := config.SubdirOption(opt); ok {
+			if path.Join("/", value) == r.mountRoot {
+				return options
+			}
+			break
+		}
 	}
 	options = slices.DeleteFunc(options, func(option string) bool {
 		_, ok := config.SubdirOption(option)
@@ -73,15 +84,6 @@ func (r *JobBuilder) snapshotOptions() []string {
 		options = append(options, "subdir="+r.mountRoot)
 	}
 	return options
-}
-
-func (r *JobBuilder) snapshotMount(position string) (string, string) {
-	var argument string
-	cmd := r.jobMountCommand(r.snapshotOptions(), func(options string) string {
-		argument = strings.ReplaceAll(options, "$", "$$")
-		return position
-	})
-	return cmd, argument
 }
 
 func legacyMountIdentity(line string) string {
@@ -113,7 +115,7 @@ func (r *JobBuilder) MatchesLegacyRestore(job *batchv1.Job, snapshot, source, ta
 	}
 	for _, value := range []string{snapshot, source, target, dest} {
 		if value == "" || strings.IndexFunc(value, func(ch rune) bool {
-			return !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && !unicode.IsMark(ch) && !strings.ContainsRune("/._-", ch)
+			return !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && !unicode.IsMark(ch) && !strings.ContainsRune("/._-+@", ch)
 		}) >= 0 {
 			return false
 		}
@@ -463,7 +465,11 @@ func (r *JobBuilder) NewJobForRestore(jobName, snapshotID, sourceVolumeID, targe
 	}
 
 	// Generate mount command and modify for restore operation
-	mountCmd, options := r.snapshotMount(`"$3"`)
+	args, options := r.jobMountArgs(r.snapshotOptions())
+	mountCmd := util.QuoteForShell(strings.Join(args, " "))
+	if len(options) != 0 {
+		mountCmd += ` -o "$3"`
+	}
 	initCmd := r.genInitCommand()
 
 	restoreCmd := fmt.Sprintf(`
@@ -471,9 +477,6 @@ set -ex
 echo "=========================================="
 echo "JuiceFS Snapshot Restore"
 echo "Time: $(date)"
-echo "Snapshot: %s"
-echo "Source Volume: %s"
-echo "Target Volume: %s"
 echo "=========================================="
 
 echo "Mounting JuiceFS..."
@@ -495,10 +498,10 @@ echo "Time: $(date)"
 echo "=========================================="
 
 umount /mnt/jfs -l && rmdir /mnt/jfs || true
-`, snapshotID, sourceVolumeID, targetVolumeID, mountCmd)
+`, mountCmd)
 
 	cmd := strings.Join([]string{initCmd, restoreCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "restore", snapshotJobPath(targetPath), snapshotJobPath(path.Join(".snapshots", sourceVolumeID, snapshotID)), options}
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "restore", snapshotJobPath(targetPath), snapshotJobPath(path.Join(".snapshots", sourceVolumeID, snapshotID)), strings.ReplaceAll(strings.Join(options, ","), "$", "$$")}
 
 	return job
 }

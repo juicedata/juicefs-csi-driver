@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,16 +96,20 @@ func (d *controllerService) setQuotaInController(
 	return nil
 }
 
-func restoreVolumeContext(attrs map[string]string, mountOptions []string) map[string]string {
+func restoreVolumeContext(attrs map[string]string, mountOptions []string) (map[string]string, error) {
+	if err := config.ValidateRestoreMountOptions(mountOptions); err != nil {
+		return nil, err
+	}
 	ctx := make(map[string]string, len(attrs)+2)
 	maps.Copy(ctx, attrs)
 	if len(mountOptions) > 0 {
+		flags := strings.Join(mountOptions, ",")
 		if existing := attrs["mountOptions"]; existing != "" {
-			mountOptions = append(slices.Clone(mountOptions), existing)
+			flags += "," + existing
 		}
-		ctx["mountOptions"] = strings.Join(mountOptions, ",")
+		ctx["mountOptions"] = flags
 	}
-	return ctx
+	return ctx, nil
 }
 
 // CreateVolume create directory in an existing JuiceFS filesystem
@@ -177,7 +180,11 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 	// Restore from snapshot if requested
 	if snapshotID != "" && sourceVolumeID != "" {
 		log.Info("restoring volume from snapshot", "volumeId", volumeId, "snapshotID", snapshotID)
-		if err := d.juicefs.RestoreSnapshot(ctx, snapshotID, sourceVolumeID, volumeId, subPath, secrets, restoreVolumeContext(volCtx, options)); err != nil {
+		restoreCtx, err := restoreVolumeContext(volCtx, options)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		if err := d.juicefs.RestoreSnapshot(ctx, snapshotID, sourceVolumeID, volumeId, subPath, secrets, restoreCtx); err != nil {
 			log.Error(err, "Failed to restore snapshot", "volumeId", volumeId, "snapshotID", snapshotID)
 			return nil, status.Errorf(codes.Internal, "Could not restore snapshot: %v", err)
 		}

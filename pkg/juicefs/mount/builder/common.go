@@ -264,31 +264,25 @@ func (r *BaseBuilder) getQuotaPath() string {
 
 // genJobCommand generates job command
 func (r *BaseBuilder) getJobCommand(mountOptions []string) string {
-	return r.jobMountCommand(mountOptions, security.EscapeBashStr)
+	args, options := r.jobMountArgs(mountOptions)
+	if len(options) != 0 {
+		args = append(args, "-o", security.EscapeBashStr(strings.Join(options, ",")))
+	}
+	return util.QuoteForShell(strings.Join(args, " "))
 }
 
-func (r *BaseBuilder) jobMountCommand(mountOptions []string, quoteOptions func(string) string) string {
-	var cmd string
+func (r *BaseBuilder) jobMountArgs(mountOptions []string) ([]string, []string) {
 	options := util.StripReadonlyOption(mountOptions)
 	options = slices.DeleteFunc(options, func(option string) bool {
 		return option == "idmapped" || strings.HasPrefix(option, "idmapped=")
 	})
 	if r.jfsSetting.IsCe {
-		args := []string{config.CeMountPath, "${metaurl}", "/mnt/jfs"}
-		if len(options) != 0 {
-			args = append(args, "-o", quoteOptions(strings.Join(options, ",")))
-		}
-		cmd = strings.Join(args, " ")
-	} else {
-		args := []string{config.JfsMountPath, security.EscapeBashStr(r.jfsSetting.Source), "/mnt/jfs"}
-		if r.jfsSetting.EncryptRsaKey != "" {
-			options = append(options, "rsa-key=/root/.rsa/rsa-key.pem")
-		}
-		options = append(options, "background")
-		args = append(args, "-o", quoteOptions(strings.Join(options, ",")))
-		cmd = strings.Join(args, " ")
+		return []string{config.CeMountPath, "${metaurl}", "/mnt/jfs"}, options
 	}
-	return util.QuoteForShell(cmd)
+	if r.jfsSetting.EncryptRsaKey != "" {
+		options = append(options, "rsa-key=/root/.rsa/rsa-key.pem")
+	}
+	return []string{config.JfsMountPath, security.EscapeBashStr(r.jfsSetting.Source), "/mnt/jfs"}, append(options, "background")
 }
 
 // genMetricsPort generates metrics port

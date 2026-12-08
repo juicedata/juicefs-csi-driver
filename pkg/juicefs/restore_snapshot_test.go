@@ -20,11 +20,13 @@ limitations under the License.
 package juicefs
 
 import (
+	"context"
 	"errors"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -74,6 +76,8 @@ juicefs clone -p /mnt/jfs/.snapshots/source/snap /mnt/jfs/destination
 		{"same request", "target", "destination", "", true},
 		{"old cache option", "target", "destination", "", true},
 		{"Unicode", "target", "каталог", "", true},
+		{"literal path", "target", "team@v1+build", "", true},
+		{"old mount order", "target", "destination", "", true},
 		{"absolute", "target", "/group/one", "", true},
 		{"other PVC", "other", "destination", "", false},
 		{"other path", "target", "different", "", false},
@@ -82,14 +86,20 @@ juicefs clone -p /mnt/jfs/.snapshots/source/snap /mnt/jfs/destination
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			historical := legacy.DeepCopy()
+			secret := s.DeepCopy()
+			config.GlobalConfig = &config.Config{}
 			oldCmd := &historical.Spec.Template.Spec.Containers[0].Command[2]
 			switch tc.name {
 			case "old cache option":
 				*oldCmd = strings.ReplaceAll(*oldCmd, "-o background", "-o buffer-size=100,background")
-			case "Unicode", "absolute":
+			case "old mount order":
+				secret.Data["jfsSettings"] = []byte(`{"VolumeId":"source","Options":["subdir=/archive","debug"]}`)
+				config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{MountOptions: []string{"subdir=/archive", "debug"}}}
+				*oldCmd = strings.ReplaceAll(*oldCmd, "-o background", "-o subdir=/archive,debug,background")
+			case "Unicode", "absolute", "literal path":
 				*oldCmd = strings.ReplaceAll(*oldCmd, "/mnt/jfs/destination", "/mnt/jfs/"+tc.destination)
 			}
-			client := fake.NewSimpleClientset(s.DeepCopy(), historical)
+			client := fake.NewSimpleClientset(secret, historical)
 			driver := &juicefs{K8sClient: &k8s.K8sClient{Interface: client}}
 			stop := errors.New("new restore job")
 			client.PrependReactor("create", "jobs", func(ktesting.Action) (bool, runtime.Object, error) { return true, nil, stop })
@@ -136,9 +146,8 @@ func TestRestoreSnapshotTarget(t *testing.T) {
 	config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{
 		PVCSelector: &config.PVCSelector{MatchName: claim.Name}, MountOptions: []string{"subdir=/by-claim"},
 	}}
-	err := driver.RestoreSnapshot(t.Context(), "snap", "source", "new", "vol", map[string]string{"name": "jfs"}, map[string]string{
-		"csi.storage.k8s.io/pvc/name": claim.Name, "csi.storage.k8s.io/pvc/namespace": claim.Namespace,
-	})
+	targetCtx := map[string]string{"csi.storage.k8s.io/pvc/name": claim.Name, "csi.storage.k8s.io/pvc/namespace": claim.Namespace}
+	err := driver.RestoreSnapshot(t.Context(), "snap", "source", "new", "vol", map[string]string{"name": "jfs"}, targetCtx)
 	require.ErrorIs(t, err, stop)
 	require.Equal(t, "/mnt/jfs/by-claim/vol", restoreCloneArgs(t, job)[3])
 	job = nil
@@ -146,6 +155,50 @@ func TestRestoreSnapshotTarget(t *testing.T) {
 	require.ErrorContains(t, err, "--extra-create-metadata")
 	require.Nil(t, job)
 
+	config.GlobalConfig.MountPodPatch = []config.MountPodPatch{
+		{MountOptions: []string{"debug,subdir=/archive"}},
+		{PVCSelector: &config.PVCSelector{MatchName: claim.Name}, MountOptions: []string{"subdir=/archive"}},
+	}
+	for _, tc := range []struct{ saved, mount, dest string }{
+		{`["debug,subdir=/archive"]`, "debug,subdir=/archive,background", "/mnt/jfs/vol"},
+		{`[]`, "debug,background", "/mnt/jfs/archive/vol"},
+	} {
+		secret.Data["jfsSettings"] = []byte(`{"VolumeId":"source","Options":` + tc.saved + "}")
+		_, err = client.CoreV1().Secrets(config.Namespace).Update(t.Context(), secret, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		err = driver.RestoreSnapshot(t.Context(), "snap", "source", "new", "vol", map[string]string{"name": "fs"}, targetCtx)
+		require.ErrorIs(t, err, stop)
+		require.Equal(t, tc.dest, restoreCloneArgs(t, job)[3])
+		require.Equal(t, tc.mount, job.Spec.Template.Spec.Containers[0].Command[6])
+	}
+}
+
+func TestRestoreSnapshotCEFilesystem(t *testing.T) {
+	patch := gomonkey.ApplyFunc(config.GetJfsVolUUID, func(_ context.Context, s *config.JfsSetting) (string, error) {
+		return map[string]string{"redis://target": "target-uuid", "redis://source": "source-uuid"}[s.Source], nil
+	})
+	t.Cleanup(patch.Reset)
+	for _, tc := range []struct {
+		name, savedID, sourceURL string
+		allow                    bool
+	}{
+		{"same filesystem", "target-uuid", "redis://alias", true},
+		{"different filesystem", "source-uuid", "redis://source", false},
+		{"historical UUID missing", "", "redis://source", false},
+		{"historical same filesystem", "", "redis://target", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := config.JfsSetting{VolumeId: "source", IsCe: true, UUID: tc.savedID, Name: "fs", Source: tc.sourceURL}
+			secret := &corev1.Secret{Data: map[string][]byte{"jfsSettings": []byte(saved.String()), "metaurl": []byte(tc.sourceURL)}}
+			target := &config.JfsSetting{VolumeId: "source", IsCe: true, UUID: "target-uuid"}
+			_, err := snapshotArchiveRoot(t.Context(), secret, target)
+			if tc.allow {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "filesystem")
+			}
+		})
+	}
 }
 
 func TestRestoreRetryChecksDestination(t *testing.T) {

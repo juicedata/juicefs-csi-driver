@@ -285,9 +285,11 @@ func TestSnapshotSubdirBeforePublication(t *testing.T) {
 		want, errorText string
 	}{
 		{"different nodes", []MountPodPatch{conditional}, "", "publishing node"},
+		{"broader worker rule replaces zone", []MountPodPatch{global, {NodeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"pool": "worker", "zone": "a"}}, MountOptions: []string{"subdir=/old"}}, {NodeSelector: node, MountOptions: global.MountOptions}}, "/fixed", ""},
 		{"same selector replaced", []MountPodPatch{global, conditional, {NodeSelector: node, MountOptions: global.MountOptions}}, "/fixed", ""},
 		{"fixed for every node", []MountPodPatch{conditional, global}, "/fixed", ""},
 		{"mount template", []MountPodPatch{{MountOptions: []string{"subdir=/x${MOUNT_POINT}"}}}, "", "MOUNT_POINT"},
+		{"compound target subdir", []MountPodPatch{{MountOptions: []string{"debug,subdir=/data"}}}, "", "separate mountOptions entry"},
 		{"unrelated template", []MountPodPatch{{MountOptions: []string{"cache-dir=${MOUNT_POINT}"}}}, "/", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
