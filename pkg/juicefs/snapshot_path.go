@@ -95,13 +95,6 @@ func checkSnapshotPod(pod *corev1.Pod, claim, expected string) error {
 			if !builder.UsesSidecarScript(c, pod.Spec.Volumes, claim) {
 				continue
 			}
-			root, err := publishedMountRoot(util.GetMountOptionsOfContainer(c))
-			if err != nil {
-				return fmt.Errorf("sidecar %s/%s: %w", pod.Name, c.Name, err)
-			}
-			if root != expected {
-				return fmt.Errorf("sidecar %s/%s and snapshot source disagree for PVC %s", pod.Name, c.Name, claim)
-			}
 			_, argv, known, err := config.EffectiveSidecarState(pod, *c)
 			if err != nil {
 				return fmt.Errorf("sidecar %s/%s: %w", pod.Name, c.Name, err)
@@ -110,10 +103,18 @@ func checkSnapshotPod(pod *corev1.Pod, claim, expected string) error {
 				if len(argv) < 3 || argv[len(argv)-2] != "-o" {
 					return fmt.Errorf("cannot determine upgraded sidecar directory for %s/%s", pod.Name, c.Name)
 				}
-				root, err = publishedMountRoot(strings.Split(argv[len(argv)-1], ","))
+				root, err := publishedMountRoot(strings.Split(argv[len(argv)-1], ","))
 				if err != nil || root != expected {
 					return fmt.Errorf("upgraded sidecar %s/%s and snapshot source disagree for PVC %s", pod.Name, c.Name, claim)
 				}
+				continue
+			}
+			root, err := publishedMountRoot(util.GetMountOptionsOfContainer(c))
+			if err != nil {
+				return fmt.Errorf("sidecar %s/%s: %w", pod.Name, c.Name, err)
+			}
+			if root != expected {
+				return fmt.Errorf("sidecar %s/%s and snapshot source disagree for PVC %s", pod.Name, c.Name, claim)
 			}
 		}
 	}

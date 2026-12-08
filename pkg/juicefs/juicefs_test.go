@@ -22,6 +22,7 @@ package juicefs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1404,17 +1405,18 @@ func TestSnapshotWithSidecar(t *testing.T) {
 	pv.Spec.ClaimRef = &corev1.ObjectReference{Name: pvc.Name, Namespace: pvc.Namespace}
 	pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{Driver: config.DriverName, VolumeHandle: "volume", VolumeAttributes: map[string]string{"subPath": "data"}}
 	for _, tc := range []struct {
-		name, secret, opts, wantErr         string
-		native, legacy, upgraded, restarted bool
-		phase                               corev1.PodPhase
+		name, secret, opts, upgradedRoot, wantErr string
+		native, legacy, restarted                 bool
+		phase                                     corev1.PodPhase
 	}{
 		{name: "running", secret: "data-jfs-secret", opts: "-o subdir=/data"},
 		{name: "native", native: true, secret: "data-jfs-secret", opts: "-o subdir=/data"},
 		{name: "old script mount", legacy: true, secret: "data-jfs-secret", opts: "-o subdir=/old/data", wantErr: "disagree"},
 		{name: "stale sidecar", secret: "data-jfs-secret", opts: "-o subdir=/old/data", wantErr: "disagree"},
 		{name: "stale native", native: true, secret: "data-jfs-secret", opts: "-o subdir=/old/data", wantErr: "disagree"},
-		{name: "EE updated mount arguments", upgraded: true, secret: "data-jfs-secret", opts: "-o subdir=/data", wantErr: "upgraded sidecar"},
-		{name: "EE restarted container", upgraded: true, restarted: true, secret: "data-jfs-secret", opts: "-o subdir=/data"},
+		{name: "EE upgraded to snapshot source", upgradedRoot: "/data", secret: "data-jfs-secret", opts: "-o subdir=/old/data"},
+		{name: "EE updated mount arguments", upgradedRoot: "/previous/data", secret: "data-jfs-secret", opts: "-o subdir=/data", wantErr: "upgraded sidecar"},
+		{name: "EE restarted container", upgradedRoot: "/previous/data", restarted: true, secret: "data-jfs-secret", opts: "-o subdir=/data"},
 		{name: "cannot read options", secret: "data-jfs-secret", wantErr: "cannot determine"},
 		{name: "other claim", secret: "other-jfs-secret", opts: "-o subdir=/other"},
 		{name: "completed", secret: "data-jfs-secret", phase: corev1.PodSucceeded, opts: "-o subdir=/old/data"},
@@ -1427,8 +1429,8 @@ func TestSnapshotWithSidecar(t *testing.T) {
 			}}}
 			sidecar := corev1.Container{Name: "jfs-mount-1", VolumeMounts: []corev1.VolumeMount{{Name: "scripts", MountPath: "/jfs-scripts"}},
 				Command: []string{"sh", "-c", "exec mount /mnt " + tc.opts}}
-			if tc.upgraded {
-				pod.Annotations = map[string]string{common.SidecarBinaryUpgradeAnnotationKey: `{"jfs-mount-1":{"containerID":"id","cmd":["mount","/mnt","-o","subdir=/previous/data"]}}`}
+			if tc.upgradedRoot != "" {
+				pod.Annotations = map[string]string{common.SidecarBinaryUpgradeAnnotationKey: fmt.Sprintf(`{"jfs-mount-1":{"containerID":"id","cmd":["mount","/mnt","-o",%q]}}`, "subdir="+tc.upgradedRoot)}
 				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: sidecar.Name, ContainerID: "id"}}
 				if tc.restarted {
 					pod.Status.ContainerStatuses[0].ContainerID = "new-id"
