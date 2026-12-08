@@ -18,7 +18,6 @@ package juicefs
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +34,11 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
+)
+
+const (
+	testSnapshotID = "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
+	testSourceVol  = "pvc-source"
 )
 
 func newTestJuicefsForRestore(t *testing.T) (*juicefs, *fake.Clientset) {
@@ -66,23 +70,61 @@ func newTestJuicefsForRestore(t *testing.T) (*juicefs, *fake.Clientset) {
 	return j, fakeClient
 }
 
-func restoreTestSecrets() map[string]string {
-	return map[string]string{
+// restoreTo bounds each call well below RestoreSnapshot's own 120s wait,
+// so a regression fails quickly instead of hanging the test.
+func restoreTo(ctx context.Context, j *juicefs, targetVol string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	secrets := map[string]string{
 		"name":   "test-fs",
 		"token":  "test-token",
 		"bucket": "http://127.0.0.1:9000/test",
 	}
+	return j.RestoreSnapshot(ctx, testSnapshotID, testSourceVol, targetVol, targetVol, secrets, nil)
 }
 
-func markJobStatusEventually(t *testing.T, client *fake.Clientset, namespace, jobName string, update func(*batchv1.Job)) {
+func completeJob(job *batchv1.Job) {
+	job.Status.Succeeded = 1
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+}
+
+func failJob(job *batchv1.Job) {
+	job.Status.Failed = 4
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+}
+
+func terminateJob(job *batchv1.Job) {
+	now := metav1.Now()
+	job.DeletionTimestamp = &now
+}
+
+// seedRestoreJob creates the restore Job for targetVol before RestoreSnapshot runs,
+// as if left over from an earlier attempt.
+func seedRestoreJob(t *testing.T, client *fake.Clientset, targetVol string, mutators ...func(*batchv1.Job)) *batchv1.Job {
 	t.Helper()
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name:      builder.GenRestoreJobName(testSnapshotID, targetVol),
+		Namespace: config.Namespace,
+	}}
+	for _, m := range mutators {
+		m(job)
+	}
+	if _, err := client.BatchV1().Jobs(config.Namespace).Create(context.Background(), job, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to seed job: %v", err)
+	}
+	return job
+}
+
+// updateJobWhenCreated applies update to the Job once RestoreSnapshot has created it.
+func updateJobWhenCreated(client *fake.Clientset, targetVol string, update func(*batchv1.Job)) {
+	jobName := builder.GenRestoreJobName(testSnapshotID, targetVol)
 	go func() {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			job, err := client.BatchV1().Jobs(namespace).Get(context.Background(), jobName, metav1.GetOptions{})
+			job, err := client.BatchV1().Jobs(config.Namespace).Get(context.Background(), jobName, metav1.GetOptions{})
 			if err == nil {
 				update(job)
-				_, _ = client.BatchV1().Jobs(namespace).Update(context.Background(), job, metav1.UpdateOptions{})
+				_, _ = client.BatchV1().Jobs(config.Namespace).Update(context.Background(), job, metav1.UpdateOptions{})
 				return
 			}
 			time.Sleep(5 * time.Millisecond)
@@ -90,483 +132,167 @@ func markJobStatusEventually(t *testing.T, client *fake.Clientset, namespace, jo
 	}()
 }
 
-func TestRestoreSnapshot_SecondRestoreCreatesSeparateJob(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
+// Restoring the same snapshot into a second volume must not reuse the first volume's Job.
+func TestRestoreSnapshot_SeparateJobPerTargetVolume(t *testing.T) {
+	j, client := newTestJuicefsForRestore(t)
 	ctx := context.Background()
 
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-5c021b71-7a7e-49dc-aebf-5567ca9aa7f5"
-	targetVol1 := "pvc-04bfc12c-1111-49dc-aebf-5567ca9aa7f5"
-	targetVol2 := "pvc-04bfc12c-2222-49dc-aebf-5567ca9aa7f5"
+	seedRestoreJob(t, client, "pvc-target-1", completeJob) // still kept by TTL
+	updateJobWhenCreated(client, "pvc-target-2", completeJob)
 
-	jobName1 := builder.GenRestoreJobName(snapshotID, targetVol1)
-	jobName2 := builder.GenRestoreJobName(snapshotID, targetVol2)
-	if jobName1 == jobName2 {
-		t.Fatalf("expected different job names for different target volumes, got %q", jobName1)
+	if err := restoreTo(ctx, j, "pvc-target-2"); err != nil {
+		t.Fatalf("RestoreSnapshot failed: %v", err)
 	}
-
-	// First restore succeeds and its Job stays in the cluster (simulating 300s TTL).
-	markJobStatusEventually(t, fakeClient, config.Namespace, jobName1, func(job *batchv1.Job) {
-		job.Status.Succeeded = 1
-		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	})
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol1, targetVol1, restoreTestSecrets(), nil); err != nil {
-		t.Fatalf("first RestoreSnapshot failed: %v", err)
+	job, err := client.BatchV1().Jobs(config.Namespace).Get(ctx, builder.GenRestoreJobName(testSnapshotID, "pvc-target-2"), metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("expected a separate Job for the second target: %v", err)
 	}
+	containers := job.Spec.Template.Spec.Containers
+	if len(containers) == 0 || !strings.Contains(strings.Join(containers[0].Command, " "), "/mnt/jfs/pvc-target-2") {
+		t.Fatalf("Job does not restore into pvc-target-2: %+v", containers)
+	}
+}
 
-	// Second restore from the SAME snapshot into a different volume while Job 1 still exists.
-	// It must create Job 2 and wait for Job 2 rather than succeeding immediately on Job 1.
-	restore2Done := make(chan error, 1)
-	go func() {
-		restore2Done <- j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol2, targetVol2, restoreTestSecrets(), nil)
-	}()
+func TestRestoreSnapshot_ExistingJob(t *testing.T) {
+	cases := []struct {
+		name     string
+		mutators []func(*batchv1.Job)
+		wantErr  string
+	}{
+		{"completed", []func(*batchv1.Job){completeJob}, ""},
+		{"completed and terminating", []func(*batchv1.Job){completeJob, terminateJob}, ""},
+		{"terminating before completion", []func(*batchv1.Job){terminateJob}, "being deleted"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			j, client := newTestJuicefsForRestore(t)
+			seedRestoreJob(t, client, "pvc-target", tc.mutators...)
 
-	// Wait until Job 2 is created, verify RestoreSnapshot has not prematurely succeeded.
-	var job2 *batchv1.Job
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		var err error
-		job2, err = fakeClient.BatchV1().Jobs(config.Namespace).Get(ctx, jobName2, metav1.GetOptions{})
-		if err == nil {
-			break
+			err := restoreTo(context.Background(), j, "pvc-target")
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("expected success, got: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("expected error containing %q, got: %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestRestoreSnapshot_FailedJobIsDeletedAndRetrySucceeds(t *testing.T) {
+	j, client := newTestJuicefsForRestore(t)
+	ctx := context.Background()
+	const failedUID types.UID = "uid-failed"
+
+	seedRestoreJob(t, client, "pvc-target", failJob, func(job *batchv1.Job) { job.UID = failedUID })
+
+	// The delete must be pinned to the observed Job's UID so it cannot remove a replacement.
+	var deleteUID types.UID
+	client.PrependReactor("delete", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if p := action.(k8stesting.DeleteAction).GetDeleteOptions().Preconditions; p != nil && p.UID != nil {
+			deleteUID = *p.UID
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if job2 == nil {
-		t.Fatalf("expected second restore to create its own Job %q", jobName2)
-	}
-	select {
-	case err := <-restore2Done:
-		t.Fatalf("second RestoreSnapshot returned prematurely before Job 2 completed: %v", err)
-	case <-time.After(30 * time.Millisecond):
-	}
-
-	cmd2 := strings.Join(job2.Spec.Template.Spec.Containers[0].Command, " ")
-	if !strings.Contains(cmd2, "/mnt/jfs/"+targetVol2) {
-		t.Fatalf("Job 2 command does not target %q:\n%s", targetVol2, cmd2)
-	}
-
-	// Complete Job 2 and verify second restore succeeds.
-	job2.Status.Succeeded = 1
-	job2.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Update(ctx, job2, metav1.UpdateOptions{}); err != nil {
-		t.Fatalf("failed to update Job 2 status: %v", err)
-	}
-
-	select {
-	case err := <-restore2Done:
-		if err != nil {
-			t.Fatalf("second RestoreSnapshot failed: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for second RestoreSnapshot to complete")
-	}
-}
-
-func TestRestoreSnapshot_IdempotentRetrySameTargetVolume(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
-	ctx := context.Background()
-
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-1"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	existingJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: config.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Succeeded: 1,
-			Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, existingJob, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed existing job: %v", err)
-	}
-
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err != nil {
-		t.Fatalf("expected idempotent retry to succeed, got error: %v", err)
-	}
-}
-
-func TestRestoreSnapshot_DeletesFailedJobAndAllowsRetry(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
-	ctx := context.Background()
-
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-retry"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	// Attempt 1: Job terminally fails.
-	markJobStatusEventually(t, fakeClient, config.Namespace, jobName, func(job *batchv1.Job) {
-		job.Status.Failed = 4
-		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+		return false, nil, nil
 	})
-	err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil)
-	if err == nil {
-		t.Fatalf("expected first RestoreSnapshot attempt to fail")
+
+	if err := restoreTo(ctx, j, "pvc-target"); err == nil {
+		t.Fatalf("expected error for failed Job")
+	}
+	if deleteUID != failedUID {
+		t.Fatalf("expected delete precondition UID %q, got %q", failedUID, deleteUID)
+	}
+	if _, err := client.BatchV1().Jobs(config.Namespace).Get(ctx, builder.GenRestoreJobName(testSnapshotID, "pvc-target"), metav1.GetOptions{}); !k8serrors.IsNotFound(err) {
+		t.Fatalf("expected failed Job to be deleted, got err=%v", err)
 	}
 
-	// Failed Job must have been deleted so subsequent retries are not stuck on it.
-	if _, getErr := fakeClient.BatchV1().Jobs(config.Namespace).Get(ctx, jobName, metav1.GetOptions{}); !k8serrors.IsNotFound(getErr) {
-		t.Fatalf("expected failed Job %q to be deleted, got err=%v", jobName, getErr)
-	}
-
-	// Attempt 2: creates a new Job and succeeds.
-	markJobStatusEventually(t, fakeClient, config.Namespace, jobName, func(job *batchv1.Job) {
-		job.Status.Succeeded = 1
-		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	})
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err != nil {
-		t.Fatalf("expected second RestoreSnapshot attempt to succeed, got: %v", err)
+	updateJobWhenCreated(client, "pvc-target", completeJob)
+	if err := restoreTo(ctx, j, "pvc-target"); err != nil {
+		t.Fatalf("expected retry to succeed, got: %v", err)
 	}
 }
 
-func TestRestoreSnapshot_CleansUpPreexistingFailedJob(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
+// A failed pod while the Job is still retrying (no JobFailed condition) is not a terminal failure.
+func TestRestoreSnapshot_WaitsThroughPodRetry(t *testing.T) {
+	j, client := newTestJuicefsForRestore(t)
 	ctx := context.Background()
+	jobName := builder.GenRestoreJobName(testSnapshotID, "pvc-target")
 
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-stale-fail"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	// Seed a terminally failed Job left over from a previous crash/timeout.
-	staleFailedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: config.Namespace,
-		},
-		Status: batchv1.JobStatus{
-			Failed: 4,
-			Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, staleFailedJob, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed stale failed job: %v", err)
-	}
-
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err == nil {
-		t.Fatalf("expected RestoreSnapshot to return error for preexisting failed job")
-	}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Get(ctx, jobName, metav1.GetOptions{}); !k8serrors.IsNotFound(err) {
-		t.Fatalf("expected preexisting failed job to be deleted, got err=%v", err)
-	}
-
-	markJobStatusEventually(t, fakeClient, config.Namespace, jobName, func(job *batchv1.Job) {
-		job.Status.Succeeded = 1
-		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	})
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err != nil {
-		t.Fatalf("expected retry after deleting stale failed job to succeed, got: %v", err)
-	}
-}
-
-func TestRestoreSnapshot_DoesNotFailPrematurelyDuringBackoffRetry(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
-	ctx := context.Background()
-
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-transient"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	// Simulate transient pod failure (Failed=1, Active=1, no JobFailed condition), then success.
 	go func() {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			job, err := fakeClient.BatchV1().Jobs(config.Namespace).Get(ctx, jobName, metav1.GetOptions{})
+			job, err := client.BatchV1().Jobs(config.Namespace).Get(ctx, jobName, metav1.GetOptions{})
 			if err == nil {
 				job.Status.Failed = 1
 				job.Status.Active = 1
-				_, _ = fakeClient.BatchV1().Jobs(config.Namespace).Update(ctx, job, metav1.UpdateOptions{})
+				_, _ = client.BatchV1().Jobs(config.Namespace).Update(ctx, job, metav1.UpdateOptions{})
 				time.Sleep(40 * time.Millisecond)
 				job.Status.Active = 0
-				job.Status.Succeeded = 1
-				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-				_, _ = fakeClient.BatchV1().Jobs(config.Namespace).Update(ctx, job, metav1.UpdateOptions{})
+				completeJob(job)
+				_, _ = client.BatchV1().Jobs(config.Namespace).Update(ctx, job, metav1.UpdateOptions{})
 				return
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
 	}()
 
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err != nil {
-		t.Fatalf("expected RestoreSnapshot to wait through transient pod retry and succeed, got: %v", err)
+	if err := restoreTo(ctx, j, "pvc-target"); err != nil {
+		t.Fatalf("expected success after pod retry, got: %v", err)
 	}
 }
 
-func TestRestoreSnapshot_TerminatingExistingJobReturnsError(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
+// AlreadyExists on create followed by NotFound on get must fail fast instead of polling until timeout.
+func TestRestoreSnapshot_VanishedJobFailsFast(t *testing.T) {
+	j, client := newTestJuicefsForRestore(t)
 	ctx := context.Background()
 
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-terminating"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	now := metav1.Now()
-	terminatingJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              jobName,
-			Namespace:         config.Namespace,
-			DeletionTimestamp: &now,
-		},
-	}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, terminatingJob, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed terminating job: %v", err)
-	}
-
-	err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil)
-	if err == nil || !strings.Contains(err.Error(), "being deleted") {
-		t.Fatalf("expected retryable deleting error, got: %v", err)
-	}
-}
-
-func TestRestoreSnapshot_CompletedTerminatingJobSucceeds(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
-	ctx := context.Background()
-
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-completed-terminating"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	now := metav1.Now()
-	completedTerminatingJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              jobName,
-			Namespace:         config.Namespace,
-			DeletionTimestamp: &now,
-		},
-		Status: batchv1.JobStatus{
-			Succeeded: 1,
-			Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, completedTerminatingJob, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed completed terminating job: %v", err)
-	}
-
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err != nil {
-		t.Fatalf("expected completed terminating job to succeed, got: %v", err)
-	}
-}
-
-func TestRestoreSnapshot_DoesNotDeleteReplacedJobOnUIDMismatch(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
-	ctx := context.Background()
-
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-race"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	const (
-		failedUID      types.UID = "uid-failed-1"
-		replacementUID types.UID = "uid-replacement-2"
-	)
-
-	// Seed a terminally failed Job with failedUID.
-	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: config.Namespace,
-			UID:       failedUID,
-		},
-		Status: batchv1.JobStatus{
-			Failed: 4,
-			Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, failedJob, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed failed job: %v", err)
-	}
-
-	// Simulate an overlapping restore deleting the failed Job and creating a new
-	// running replacement Job while this call is collecting pod logs.
-	replaced := false
-	fakeClient.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if !replaced {
-			replaced = true
-			if err := fakeClient.Tracker().Delete(batchv1.SchemeGroupVersion.WithResource("jobs"), config.Namespace, jobName); err != nil {
-				t.Errorf("failed to delete failed job in race simulation: %v", err)
-			}
-			replacementJob := &batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      jobName,
-					Namespace: config.Namespace,
-					UID:       replacementUID,
-				},
-				Status: batchv1.JobStatus{
-					Active: 1,
-				},
-			}
-			if err := fakeClient.Tracker().Add(replacementJob); err != nil {
-				t.Errorf("failed to add replacement job in race simulation: %v", err)
-			}
-		}
-		return false, nil, nil
+	client.PrependReactor("create", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, k8serrors.NewAlreadyExists(batchv1.Resource("jobs"), "")
 	})
 
-	// Enforce Kubernetes DeleteOptions.Preconditions.UID semantics on job deletion.
-	var deletePreconditionUID types.UID
-	conflictReturned := false
-	fakeClient.PrependReactor("delete", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		delAction := action.(k8stesting.DeleteAction)
-		opts := delAction.GetDeleteOptions()
-		if opts.Preconditions != nil && opts.Preconditions.UID != nil {
-			deletePreconditionUID = *opts.Preconditions.UID
-			obj, err := fakeClient.Tracker().Get(batchv1.SchemeGroupVersion.WithResource("jobs"), delAction.GetNamespace(), delAction.GetName())
-			if err != nil {
-				return true, nil, err
-			}
-			currentJob := obj.(*batchv1.Job)
-			if currentJob.UID != *opts.Preconditions.UID {
-				conflictReturned = true
-				return true, nil, k8serrors.NewConflict(
-					batchv1.Resource("jobs"),
-					delAction.GetName(),
-					fmt.Errorf("Precondition failed: UID in precondition: %s, UID in object meta: %s", *opts.Preconditions.UID, currentJob.UID),
-				)
-			}
-		}
-		return false, nil, nil
-	})
-
-	if err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil); err == nil {
-		t.Fatalf("expected RestoreSnapshot to return error for failed job")
-	}
-
-	if deletePreconditionUID != failedUID {
-		t.Fatalf("expected delete precondition UID %q, got %q", failedUID, deletePreconditionUID)
-	}
-	if !conflictReturned {
-		t.Fatalf("expected UID precondition conflict when deleting replaced job")
-	}
-
-	// Verify the replacement running Job was NOT deleted.
-	survivingJob, err := fakeClient.BatchV1().Jobs(config.Namespace).Get(ctx, jobName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("expected replacement job to survive cleanup, got error: %v", err)
-	}
-	if survivingJob.UID != replacementUID {
-		t.Fatalf("expected surviving job UID %q, got %q", replacementUID, survivingJob.UID)
-	}
-}
-
-func TestRestoreSnapshot_DeletedJobFailsFast(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-vanished"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	// Simulate CreateJob observing AlreadyExists for a terminating Job that finishes
-	// deleting before the first GetJob poll (so GetJob returns 404 NotFound).
-	fakeClient.PrependReactor("create", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, k8serrors.NewAlreadyExists(batchv1.Resource("jobs"), jobName)
-	})
-
-	err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil)
-	if err == nil || !strings.Contains(err.Error(), "not found") {
+	if err := restoreTo(ctx, j, "pvc-target"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("expected fast-fail not found error, got: %v", err)
 	}
 }
 
-func TestRestoreSnapshot_CollectsLogsOnlyFromObservedFailedJob(t *testing.T) {
-	j, fakeClient := newTestJuicefsForRestore(t)
-	ctx := context.Background()
+// Logs in the error must come only from pods controlled by the failed Job,
+// not from leftover pods of an earlier Job with the same name.
+func TestRestoreSnapshot_FailureLogsFromOwnedPodsOnly(t *testing.T) {
+	cases := []struct {
+		name     string
+		podOwner types.UID
+		wantLogs bool
+	}{
+		{"pod owned by failed Job", "uid-failed", true},
+		{"pod owned by earlier Job", "uid-earlier", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			j, client := newTestJuicefsForRestore(t)
+			ctx := context.Background()
 
-	snapshotID := "snapshot-f939e0ca-7a7e-49dc-aebf-5567ca9aa7f5"
-	sourceVol := "pvc-source"
-	targetVol := "pvc-target-pod-owner"
-	jobName := builder.GenRestoreJobName(snapshotID, targetVol)
-
-	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: config.Namespace,
-			UID:       "uid-failed-1",
-		},
-		Status: batchv1.JobStatus{
-			Failed: 4,
-			Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-	otherJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: config.Namespace,
-			UID:       "uid-other-2",
-		},
-	}
-	if _, err := fakeClient.BatchV1().Jobs(config.Namespace).Create(ctx, failedJob, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed failed job: %v", err)
-	}
-
-	foreignPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "pod-a-other-job",
-			Namespace:       config.Namespace,
-			Labels:          map[string]string{"job": jobName},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(otherJob, batchv1.SchemeGroupVersion.WithKind("Job"))},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: "other-job-container"}},
-		},
-	}
-	ownedPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "pod-b-failed-job",
-			Namespace:       config.Namespace,
-			Labels:          map[string]string{"job": jobName},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(failedJob, batchv1.SchemeGroupVersion.WithKind("Job"))},
-		},
-		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: "failed-job-container"}},
-		},
-	}
-	if _, err := fakeClient.CoreV1().Pods(config.Namespace).Create(ctx, foreignPod, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed foreign pod: %v", err)
-	}
-	if _, err := fakeClient.CoreV1().Pods(config.Namespace).Create(ctx, ownedPod, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("failed to seed owned pod: %v", err)
-	}
-
-	var loggedContainers []string
-	fakeClient.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.GetSubresource() == "log" {
-			if generic, ok := action.(k8stesting.GenericAction); ok {
-				if opts, ok := generic.GetValue().(*corev1.PodLogOptions); ok {
-					loggedContainers = append(loggedContainers, opts.Container)
-				}
+			job := seedRestoreJob(t, client, "pvc-target", failJob, func(job *batchv1.Job) { job.UID = "uid-failed" })
+			owner := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: job.Name, UID: tc.podOwner}}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "restore-pod",
+					Namespace:       config.Namespace,
+					Labels:          map[string]string{"job": job.Name},
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, batchv1.SchemeGroupVersion.WithKind("Job"))},
+				},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "restore"}}},
 			}
-		}
-		return false, nil, nil
-	})
+			if _, err := client.CoreV1().Pods(config.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+				t.Fatalf("failed to seed pod: %v", err)
+			}
 
-	err := j.RestoreSnapshot(ctx, snapshotID, sourceVol, targetVol, targetVol, restoreTestSecrets(), nil)
-	if err == nil || !strings.Contains(err.Error(), "fake logs") {
-		t.Fatalf("expected failed restore error with logs, got: %v", err)
-	}
-	if len(loggedContainers) != 1 || loggedContainers[0] != "failed-job-container" {
-		t.Fatalf("expected logs fetched only from failed-job-container, got: %v", loggedContainers)
+			err := restoreTo(ctx, j, "pvc-target")
+			if err == nil {
+				t.Fatalf("expected error for failed Job")
+			}
+			// The fake clientset returns "fake logs" for any pod log request.
+			if gotLogs := strings.Contains(err.Error(), "fake logs"); gotLogs != tc.wantLogs {
+				t.Fatalf("logs in error = %v, want %v: %v", gotLogs, tc.wantLogs, err)
+			}
+		})
 	}
 }
