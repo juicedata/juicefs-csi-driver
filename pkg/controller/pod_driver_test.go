@@ -42,6 +42,7 @@ import (
 	"k8s.io/utils/mount"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
+	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/driver/mocks"
 	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/passfd"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
@@ -802,6 +803,29 @@ var _ = Describe("pod handler", Ordered, func() {
 	})
 
 	Describe("Test pod delete handler", Ordered, func() {
+		It("finalizes an unreferenced shared mount pod with a volume-specific subdir", func() {
+			patches := config.GlobalConfig.MountPodPatch
+			DeferCleanup(func() { config.GlobalConfig.MountPodPatch = patches })
+			config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{MountOptions: []string{"subdir=/${VOLUME_ID}"}}}
+			mountPath := GinkgoT().TempDir()
+			DeferCleanup(ApplyFuncReturn(util.GetMountPathOfPod, mountPath, "test", nil).Reset)
+
+			pod := readyPod.DeepCopy()
+			now := metav1.Now()
+			pod.DeletionTimestamp = &now
+			pod.Annotations = map[string]string{common.JuicefsMountShareMode: "fsShareMount", common.UniqueId: "test"}
+			ctx := context.Background()
+			_, err := d.Client.CreatePod(ctx, pod)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = d.podDeletedHandler(ctx, pod)
+			Expect(err).NotTo(HaveOccurred())
+			pod, err = d.Client.GetPod(ctx, pod.Name, pod.Namespace)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pod.Finalizers).NotTo(ContainElement(common.Finalizer))
+			Expect(mountPath).NotTo(BeADirectory())
+		})
+
 		Context("umount fail", func() {
 			var (
 				patches []*Patches
