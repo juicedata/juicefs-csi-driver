@@ -183,6 +183,17 @@ func GenJobNameByVolumeId(volumeId string) string {
 	return fmt.Sprintf("juicefs-%x", h.Sum(nil))[:16]
 }
 
+// GenRestoreJobName generates a deterministic, DNS-1123 label-safe Job name
+// scoped to both snapshotID and targetVolumeID so restoring the same snapshot
+// into different target volumes never collides on Job name.
+func GenRestoreJobName(snapshotID, targetVolumeID string) string {
+	h := sha256.New()
+	h.Write([]byte(snapshotID))
+	h.Write([]byte("\x00"))
+	h.Write([]byte(targetVolumeID))
+	return fmt.Sprintf("juicefs-restore-%x", h.Sum(nil))[:48]
+}
+
 func (r *JobBuilder) newJob(jobName string) *batchv1.Job {
 	if r.jfsSetting.SecretName == "" {
 		secretName := jobName + "-secret"

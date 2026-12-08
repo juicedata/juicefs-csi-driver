@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -57,7 +58,10 @@ const (
 	procMountInfoPath   = "/proc/self/mountinfo"
 )
 
-var jfsLog = klog.NewKlogr().WithName("juicefs")
+var (
+	jfsLog                 = klog.NewKlogr().WithName("juicefs")
+	restoreJobPollInterval = 2 * time.Second
+)
 
 // Interface of juicefs provider
 type Interface interface {
@@ -1165,8 +1169,7 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 		return errors.New("restore target is inside a snapshot archive directory")
 	}
 
-	key := sha256.Sum256([]byte(snapshotID + "\x00" + targetVolumeID))
-	jobName := fmt.Sprintf("juicefs-restore-%x", key[:16])
+	jobName := builder.GenRestoreJobName(snapshotID, targetVolumeID)
 	jobBuilder := builder.NewRestoreJobBuilder(jfsSetting, archiveRoot)
 	job := jobBuilder.NewJobForRestore(jobName, snapshotID, sourceVolumeID, targetVolumeID, targetPath)
 	const identityKey = "juicefs.com/restore-operation"
@@ -1174,12 +1177,18 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 		string(secret.UID), jfsSetting.UUID, snapshotID, sourceVolumeID, targetVolumeID, archiveRoot, absolute,
 	}, "\x00"))))
 	job.Annotations = map[string]string{identityKey: identity}
+	matchesRestore := func(existing *batchv1.Job) bool {
+		if id, ok := existing.Annotations[identityKey]; ok {
+			return id == identity
+		}
+		return jobBuilder.MatchesLegacyRestore(existing, snapshotID, sourceVolumeID, targetVolumeID, targetPath)
+	}
 	legacyName := "juicefs-restore-" + snapshotID
 	legacy, err := j.K8sClient.GetJob(ctx, legacyName, job.Namespace)
 	if err != nil && !k8serrors.IsNotFound(err) {
 		return err
 	}
-	if err == nil && jobBuilder.MatchesLegacyRestore(legacy, snapshotID, sourceVolumeID, targetVolumeID, targetPath) {
+	if err == nil && matchesRestore(legacy) {
 		if legacy.Status.Succeeded > 0 {
 			return nil
 		}
@@ -1193,40 +1202,68 @@ func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeI
 
 	// Wait for job to complete (with timeout)
 	log.Info("waiting for restore job to complete", "jobName", jobName)
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(restoreJobPollInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
-			return errors.Wrap(ctx.Err(), "waiting for restore job to complete")
+		case <-waitCtx.Done():
+			return errors.Wrap(waitCtx.Err(), "waiting for restore job to complete")
 		case <-ticker.C:
-			jobStatus, err := j.K8sClient.GetJob(ctx, jobName, job.Namespace)
+			jobStatus, err := j.K8sClient.GetJob(waitCtx, jobName, job.Namespace)
 			if err != nil {
-				log.Info("waiting for job to be created", "jobName", jobName)
+				if k8serrors.IsNotFound(err) {
+					return errors.Errorf("restore job %s not found", jobName)
+				}
+				log.Error(err, "failed to get restore job, retrying", "jobName", jobName)
 				continue
 			}
 
-			if jobName == job.Name && jobStatus.Annotations[identityKey] != identity {
+			if !matchesRestore(jobStatus) {
 				return errors.New("existing restore Job has a different source or destination")
 			}
-			if jobStatus.Status.Succeeded > 0 {
+			if resource.IsJobCompleted(jobStatus) || jobStatus.Status.Succeeded > 0 {
 				log.Info("restore job completed successfully", "jobName", jobName)
 				return nil
 			}
 
-			if jobStatus.Status.Failed > 0 {
-				pods, _ := j.K8sClient.ListPod(ctx, job.Namespace, &metav1.LabelSelector{
+			if jobStatus.DeletionTimestamp != nil {
+				return errors.Errorf("restore job %s is being deleted", jobName)
+			}
+
+			if resource.IsJobFailed(jobStatus) {
+				var logs string
+				pods, _ := j.K8sClient.ListPod(waitCtx, job.Namespace, &metav1.LabelSelector{
 					MatchLabels: map[string]string{"job": jobName},
 				}, nil)
-				if len(pods) > 0 {
-					logs, _ := j.K8sClient.GetPodLog(ctx, pods[0].Name, pods[0].Namespace, pods[0].Spec.Containers[0].Name)
-					log.Error(nil, "restore job failed", "logs", logs)
-					if logs != "" {
-						return errors.Errorf("restore job failed: %s", logs)
+				for i := range pods {
+					if len(pods[i].Spec.Containers) == 0 {
+						continue
 					}
+					if jobStatus.UID != "" && len(pods[i].OwnerReferences) > 0 && !metav1.IsControlledBy(&pods[i], jobStatus) {
+						continue
+					}
+					if podLogs, _ := j.K8sClient.GetPodLog(waitCtx, pods[i].Name, pods[i].Namespace, pods[i].Spec.Containers[0].Name); podLogs != "" {
+						logs = podLogs
+						break
+					}
+				}
+				log.Error(nil, "restore job failed", "jobName", jobName, "logs", logs)
+
+				delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				if delErr := j.K8sClient.DeleteJobWithUID(delCtx, jobName, job.Namespace, jobStatus.UID); delErr != nil {
+					if k8serrors.IsConflict(delErr) {
+						log.Info("failed restore job was already replaced, skipping cleanup", "jobName", jobName, "uid", jobStatus.UID)
+					} else if !k8serrors.IsNotFound(delErr) {
+						log.Error(delErr, "failed to delete failed restore job", "jobName", jobName)
+					}
+				}
+				delCancel()
+
+				if logs != "" {
+					return errors.Errorf("restore job failed: %s", logs)
 				}
 				return errors.New("restore job failed")
 			}

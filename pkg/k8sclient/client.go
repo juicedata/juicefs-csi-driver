@@ -361,10 +361,18 @@ func (k *K8sClient) UpdateJob(ctx context.Context, job *batchv1.Job) error {
 }
 
 func (k *K8sClient) DeleteJob(ctx context.Context, jobName string, namespace string) error {
+	return k.DeleteJobWithUID(ctx, jobName, namespace, "")
+}
+
+func (k *K8sClient) DeleteJobWithUID(ctx context.Context, jobName, namespace string, uid types.UID) error {
 	policy := metav1.DeletePropagationBackground
-	return k.BatchV1().Jobs(namespace).Delete(ctx, jobName, metav1.DeleteOptions{
+	opts := metav1.DeleteOptions{
 		PropagationPolicy: &policy,
-	})
+	}
+	if uid != "" {
+		opts.Preconditions = &metav1.Preconditions{UID: &uid}
+	}
+	return k.BatchV1().Jobs(namespace).Delete(ctx, jobName, opts)
 }
 
 func (k *K8sClient) GetPersistentVolume(ctx context.Context, pvName string) (*corev1.PersistentVolume, error) {
