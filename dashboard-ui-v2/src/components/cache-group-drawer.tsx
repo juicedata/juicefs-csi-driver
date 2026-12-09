@@ -891,23 +891,7 @@ export default function CacheGroupDrawer({
                                         name={[field.name, 'matchMode']}
                                         label={t('cgOverwriteMatch')}
                                       >
-                                        {conflict && (
-        <Alert
-          type="warning"
-          showIcon
-          message={t('cacheGroupConflictTitle')}
-          description={t('cacheGroupConflictDescription')}
-          action={
-            onReload ? (
-              <Button size="small" loading={reloading} onClick={reloadLatest}>
-                {t('cacheGroupReloadLatest')}
-              </Button>
-            ) : undefined
-          }
-          style={{ marginBottom: 16 }}
-        />
-      )}
-      <Radio.Group
+                                        <Radio.Group
                                           options={[
                                             {
                                               label: t('cgOverwriteNodes'),
