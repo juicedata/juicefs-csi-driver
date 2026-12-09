@@ -48,7 +48,7 @@ driver: csi.juicefs.com
 deletionPolicy: Delete
 parameters:
   csi.storage.k8s.io/snapshotter-secret-name: juicefs-secret
-  csi.storage.k8s.io/snapshotter-secret-namespace: kube-system
+  csi.storage.k8s.io/snapshotter-secret-namespace: juicefs-system
 ---
 ```
 

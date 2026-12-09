@@ -21,7 +21,7 @@ When ConfigMap is updated, changes do not take effect immediately, because CM mo
 If you wish for a force update, try adding a temporary label to CSI components:
 
 ```shell
-kubectl -n kube-system annotate pods -l app.kubernetes.io/name=juicefs-csi-driver useless-annotation=true
+kubectl -n juicefs-system annotate pods -l app.kubernetes.io/name=juicefs-csi-driver useless-annotation=true
 ```
 
 After ConfigMap is updated across CSI components, subsequent Mount Pods will apply the new configuration, but **existing Mount Pods will not automatically update**. Depending on what was changed, users must re-create the application Pod or the Mount Pod for the changes to take effect. Refer to the sections below for more details.
@@ -777,7 +777,7 @@ controller:
 Then reinstall JuiceFS CSI Driver:
 
 ```shell
-helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
 ```
 
 ### kubectl
@@ -787,7 +787,7 @@ If you use the kubectl installation method, enabling this feature requires manua
 Manually edit CSI Controller:
 
 ```shell
-kubectl edit sts -n kube-system juicefs-csi-controller
+kubectl edit sts -n juicefs-system juicefs-csi-controller
 ```
 
 Sections that require modification have been highlighted and annotated below:
@@ -846,7 +846,7 @@ Sections that require modification have been highlighted and annotated below:
 You can also use a one-liner to achieve above modifications, but note that **this command isn't idempotent and cannot be executed multiple times**:
 
 ```shell
-kubectl -n kube-system patch sts juicefs-csi-controller \
+kubectl -n juicefs-system patch sts juicefs-csi-controller \
   --type='json' \
   -p='[{"op": "remove", "path": "/spec/template/spec/containers/1"}, {"op": "replace", "path": "/spec/template/spec/containers/0/args", "value": ["--endpoint=$(CSI_ENDPOINT)", "--logtostderr", "--nodeid=$(NODE_NAME)", "--v=5", "--provisioner=true"]}]'
 ```
@@ -868,7 +868,7 @@ controller:
 Then reinstall JuiceFS CSI Driver:
 
 ```shell
-helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
 ```
 
 #### kubectl
@@ -876,7 +876,7 @@ helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./v
 Manually add the environment variable to the `juicefs-plugin` container of CSI Controller:
 
 ```shell
-kubectl -n kube-system set env sts/juicefs-csi-controller -c juicefs-plugin PROVISION_WORKER_THREADS=200
+kubectl -n juicefs-system set env sts/juicefs-csi-controller -c juicefs-plugin PROVISION_WORKER_THREADS=200
 ```
 
 ### Scenarios

@@ -19,10 +19,10 @@ JuiceFS Mount Pod 的 `requests` 默认为 1 CPU 和 1GiB Memory，`limits` 默�
 
 ```shell
 # 查看 Mount Pod 实际资源占用
-kubectl top pod -n kube-system -l app.kubernetes.io/name=juicefs-mount
+kubectl top pod -n juicefs-system -l app.kubernetes.io/name=juicefs-mount
 
 # 查看 CSI Controller，CSI Node 实际资源占用，依同样的原理调整其资源声明
-kubectl top pod -n kube-system -l app.kubernetes.io/name=juicefs-csi-driver
+kubectl top pod -n juicefs-system -l app.kubernetes.io/name=juicefs-csi-driver
 ```
 
 ### 在 ConfigMap 中配置资源声明 {#resources-configmap}
@@ -272,8 +272,8 @@ CSI Node 在创建 Mount Pod 时，会默认给其设置 PriorityClass 为 `syst
 2. 为 CSI Node Service 和 CSI Controller Service 添加 `JUICEFS_MOUNT_PRIORITY_NAME` 这个环境变量，值为上述 PriorityClass 名，同时添加环境变量 `JUICEFS_MOUNT_PREEMPTION_POLICY` 为 `Never`，设置 Mount Pod 的抢占策略为 Never：
 
    ```shell
-   kubectl -n kube-system set env -c juicefs-plugin daemonset/juicefs-csi-node JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
-   kubectl -n kube-system set env -c juicefs-plugin statefulset/juicefs-csi-controller JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
+   kubectl -n juicefs-system set env -c juicefs-plugin daemonset/juicefs-csi-node JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
+   kubectl -n juicefs-system set env -c juicefs-plugin statefulset/juicefs-csi-controller JUICEFS_MOUNT_PRIORITY_NAME=juicefs-mount-priority-nonpreempting JUICEFS_MOUNT_PREEMPTION_POLICY=Never
    ```
 
 ## 为相同的 StorageClass 复用 Mount Pod {#share-mount-pod-for-the-same-storageclass}
@@ -287,7 +287,7 @@ CSI Node 在创建 Mount Pod 时，会默认给其设置 PriorityClass 为 `syst
 为相同 StorageClass PV 复用 Mount Pod，需要为 CSI Node Service 添加 `STORAGE_CLASS_SHARE_MOUNT` 这个环境变量：
 
 ```shell
-kubectl -n kube-system set env -c juicefs-plugin daemonset/juicefs-csi-node STORAGE_CLASS_SHARE_MOUNT=true
+kubectl -n juicefs-system set env -c juicefs-plugin daemonset/juicefs-csi-node STORAGE_CLASS_SHARE_MOUNT=true
 ```
 
 或者采用 Helm 安装时，在 `values.yaml` 中添加如下配置：
@@ -309,7 +309,7 @@ StorageClass 复用的粒度是 StorageClass，如果你有多个 StorageClass �
 为相同 File System PV 复用 Mount Pod，需要为 CSI Node Service 添加 `FS_SHARE_MOUNT` 这个环境变量：
 
 ```shell
-kubectl -n kube-system set env -c juicefs-plugin daemonset/juicefs-csi-node FS_SHARE_MOUNT=true
+kubectl -n juicefs-system set env -c juicefs-plugin daemonset/juicefs-csi-node FS_SHARE_MOUNT=true
 ```
 
 或者才用 Helm 安装时，在 `values.yaml` 中添加如下配置：
@@ -492,7 +492,7 @@ node:
 安装 JuiceFS CSI 驱动：
 
 ```bash
-helm install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values.yaml
+helm install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values.yaml
 ```
 
 #### 通过 kubectl 安装

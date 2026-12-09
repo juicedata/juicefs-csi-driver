@@ -54,7 +54,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: ceph-conf
-  namespace: kube-system
+  namespace: juicefs-system
 type: Opaque
 data:
   <CEPH_CLUSTER_NAME>.conf: $(base64 -w 0 /etc/ceph/ceph.conf)
@@ -71,9 +71,9 @@ Apply the generated `ceph-conf.yaml` to the Kubernetes cluster:
 ```bash
 $ kubectl apply -f ceph-conf.yaml
 
-$ kubectl -n kube-system describe secret ceph-conf
+$ kubectl -n juicefs-system describe secret ceph-conf
 Name:         ceph-conf
-Namespace:    kube-system
+Namespace:    juicefs-system
 Labels:       <none>
 Annotations:  <none>
 
@@ -94,7 +94,7 @@ $ cat > juicefs-secret.yaml <<EOF
 apiVersion: v1
 metadata:
   name: juicefs-secret
-  namespace: kube-system
+  namespace: juicefs-system
 kind: Secret
 type: Opaque
 data:
@@ -118,9 +118,9 @@ secret/juicefs-secret created
 To see if the configuration is in effect.
 
 ```sh
-$ kubectl -n kube-system describe secret juicefs-secret
+$ kubectl -n juicefs-system describe secret juicefs-secret
 Name:         juicefs-secret
-Namespace:    kube-system
+Namespace:    juicefs-system
 Labels:       <none>
 Annotations:  <none>
 
@@ -143,11 +143,11 @@ As we want the `ceph-conf` secret we created before to be mounted under `/etc/ce
 
 ### Dynamic provisioning
 
-Please refer ["Dynamic Provisioning"](../guide/pv.md#dynamic-provisioning) for how to access JuiceFS using storage class. Replace `$(SECRET_NAME)` with `juicefs-secret` and `$(SECRET_NAMESPACE)` with `kube-system`.
+Please refer ["Dynamic Provisioning"](../guide/pv.md#dynamic-provisioning) for how to access JuiceFS using storage class. Replace `$(SECRET_NAME)` with `juicefs-secret` and `$(SECRET_NAMESPACE)` with `juicefs-system`.
 
 ### Static provisioning
 
-Please refer ["Static Provisioning"](../guide/pv.md#static-provisioning) for how to access JuiceFS using static provisioning. Replace `name` and `namespace` of `nodePublishSecretRef` with `juicefs-secret` and `kube-system`.
+Please refer ["Static Provisioning"](../guide/pv.md#static-provisioning) for how to access JuiceFS using static provisioning. Replace `name` and `namespace` of `nodePublishSecretRef` with `juicefs-secret` and `juicefs-system`.
 
 ## Ceph compatibility
 

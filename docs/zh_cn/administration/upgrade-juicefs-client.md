@@ -39,7 +39,7 @@ JuiceFS CSI 是解耦架构，驱动自身的组件和 Mount Pod（或者 Sideca
 
 ```shell
 # 命名空间请根据实际情况修改
-kubectl -n kube-system edit cm juicefs-csi-driver-config
+kubectl -n juicefs-system edit cm juicefs-csi-driver-config
 ```
 
 编辑 YAML 中的对应字段，编辑文本的时候，请额外注意 YAML 层级关系，缩进未对齐会导致报错。
@@ -49,7 +49,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: juicefs-csi-driver-config
-  namespace: kube-system
+  namespace: juicefs-system
 data:
   config.yaml: |
     mountPodPatch:
@@ -61,7 +61,7 @@ data:
 
 ```shell
 # 命名空间请根据实际情况修改
-kubectl -n kube-system logs juicefs-csi-node-xxx --tail 100 -f
+kubectl -n juicefs-system logs juicefs-csi-node-xxx --tail 100 -f
 ```
 
 ConfigMap 重新加载，会显示类似下方日志：
@@ -101,19 +101,19 @@ defaultMountImage:
 更新完毕以后，用 Helm 更新安装，这个字段会被渲染写入 CSI Node 和 CSI Controller 的定义中，并直接重启：
 
 ```shell
-helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
 ```
 
 如果 CSI 驱动并不是用 Helm 安装，而是 Kubectl 直接安装，那么需要手动更新 CSI 驱动的组件中设置环境变量：
 
 ```shell
 # 社区版
-kubectl -n kube-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
-kubectl -n kube-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
+kubectl -n juicefs-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
+kubectl -n juicefs-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
 
 # 企业版
-kubectl -n kube-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
-kubectl -n kube-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
+kubectl -n juicefs-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
+kubectl -n juicefs-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
 ```
 
 修改完毕以后，别忘了将这些配置同时加入 `k8s.yaml`，避免下次安装时配置丢失。正因为 Kubectl 的安装方式管理配置不方便，所以建议在生产集群采用 [Helm 安装方式](../getting_started.md#helm)，建议安排[迁移到 Helm](./upgrade-csi-driver.md#migrate-to-helm)。
@@ -265,13 +265,13 @@ kubectl jfs upgrade juicefs-kube-node-1-pvc-52382ebb-f22a-4b7d-a2c6-1aa5ac3b26af
    KUBECTL=/path/to/kubectl
    JUICEFS_BIN=/path/to/new/juicefs
 
-   $KUBECTL -n kube-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
+   $KUBECTL -n juicefs-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
        xargs -L 1 -P 10 -I'{}' \
-       $KUBECTL -n kube-system cp $JUICEFS_BIN '{}':/tmp/juicefs -c juicefs-plugin
+       $KUBECTL -n juicefs-system cp $JUICEFS_BIN '{}':/tmp/juicefs -c juicefs-plugin
 
-   $KUBECTL -n kube-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
+   $KUBECTL -n juicefs-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
        xargs -L 1 -P 10 -I'{}' \
-       $KUBECTL -n kube-system exec -i '{}' -c juicefs-plugin -- \
+       $KUBECTL -n juicefs-system exec -i '{}' -c juicefs-plugin -- \
        chmod a+x /tmp/juicefs && mv /tmp/juicefs /bin/juicefs
    ```
 

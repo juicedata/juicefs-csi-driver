@@ -27,7 +27,7 @@ kubernetes.io/csi: attacher.MountDevice failed to create newCsiDriverClient: dri
    # 检查 kubelet 根目录
    ps -ef | grep kubelet | grep root-dir
    # 检查 CSI Node 配置中的 kubelet 根目录
-   kubectl -n kube-system get ds juicefs-csi-node -oyaml | grep csi.juicefs.com
+   kubectl -n juicefs-system get ds juicefs-csi-node -oyaml | grep csi.juicefs.com
    ```
 
 1. 如果上方的 `csidrivers` 列表中存在 `csi.juicefs.com`，那么说明 CSI 驱动已经安装，问题出在 CSI Node，检查 CSI Node 是否正常运作：
@@ -37,10 +37,10 @@ kubernetes.io/csi: attacher.MountDevice failed to create newCsiDriverClient: dri
 
       ```shell
       # juicefs-plugin 容器负责运行 CSI 驱动的实际工作，如果他访问 Kubernetes API 失败，则会导致 Mount Pod 无法创建
-      kubectl logs -n kube-system juicefs-csi-node-xxx juicefs-plugin --tail 100
+      kubectl logs -n juicefs-system juicefs-csi-node-xxx juicefs-plugin --tail 100
 
       # node-driver-registrar 容器负责注册 csidriver，如果注册过程异常，该容器会报错
-      kubectl logs -n kube-system juicefs-csi-node-xxx node-driver-registrar --tail 100
+      kubectl logs -n juicefs-system juicefs-csi-node-xxx node-driver-registrar --tail 100
       ```
 
 1. 如果以上排查均无结论，则认为 Kubernetes 本身出现了问题，可以尝试重启 kubelet 或者节点。如果问题仍得不到解决，需要向 Kubernetes 的管理员或服务提供商寻求帮助。
@@ -164,7 +164,7 @@ APP_NS=default  # 应用所在的 Kubernetes 命名空间
 APP_POD_NAME=example-app-xxx-xxx
 
 # 获取 Mount Pod 的名称
-MOUNT_POD_NAME=$(kubectl -n kube-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}'))
+MOUNT_POD_NAME=$(kubectl -n juicefs-system get po --field-selector spec.nodeName=$(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{.spec.nodeName}') -l app.kubernetes.io/name=juicefs-mount -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep $(kubectl get pv $(kubectl -n $APP_NS get pvc $(kubectl -n $APP_NS get po $APP_POD_NAME -o jsonpath='{..persistentVolumeClaim.claimName}' | awk '{print $1}') -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeHandle}'))
 
 # 获取 Mount Pod 启动命令
 # 形如：["sh","-c","/sbin/mount.juicefs myjfs /jfs/pvc-48a083ec-eec9-45fb-a4fe-0f43e946f4aa -o foreground"]

@@ -149,7 +149,7 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      # 设置成 CSI 驱动所在的 namespace，默认为 kube-system
+      # 设置成 CSI 驱动所在的 namespace，默认为 juicefs-system
       - <namespace>
   selector:
     matchLabels:
@@ -518,7 +518,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: jfs-pdb
-  namespace: kube-system  # 对应 JuiceFS CSI 所在的命名空间
+  namespace: juicefs-system  # 对应 JuiceFS CSI 所在的命名空间
 spec:
   minAvailable: "100%"    # 避免所有 Mount Pod 在节点排空时被驱逐
   selector:

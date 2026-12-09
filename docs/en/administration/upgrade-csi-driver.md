@@ -15,6 +15,7 @@ Check the [release notes](https://github.com/juicedata/juicefs-csi-driver/releas
 * Upgrading CSI Driver accompanies JuiceFS Client upgrade (i.e. mount image), service won't be affected because existing Mount Pods will remain the same, newer versions take effect after application Pod is re-created
 * If you already explicitedly defined mount image tag via [other approaches](./upgrade-juicefs-client.md), then upgrading CSI Driver no longer affect mount image version
 * If you need to solely upgrade JuiceFS Client, refer to [upgrade JuiceFS Client](./upgrade-juicefs-client.md)
+* Upgrading never changes the installation namespace. Earlier versions install CSI Driver in `kube-system`, which the commands below use; new installations default to `juicefs-system`. Replace it with the namespace your CSI Driver is actually installed in, and keep using that namespace: Mount Pods stay in the namespace they were created in, and CSI Driver only manages Mount Pods in its own namespace
 
 ## Upgrade CSI Driver (mount by Pod mode) {#upgrade}
 
@@ -124,7 +125,8 @@ Prepare the operation and maintenance commands that need to be run in advance, s
 kubectl delete -f k8s-online.yaml
 
 # Reinstall with Helm. The configuration of different clusters can be managed using different values.yaml files. For example values-dev.yaml, values-prod.yaml.
-# The CSI Driver has no special requirements for the installation namespace. You can modify it as needed, such as jfs-system.
+# Keep the namespace of the current installation (kube-system for kubectl installations). Existing Mount Pods stay in
+# that namespace, and CSI Driver installed in another namespace would not manage them.
 helm upgrade --install juicefs-csi-driver . -f values.yaml -n kube-system
 ```
 

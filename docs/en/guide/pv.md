@@ -165,7 +165,7 @@ kind: Secret
 apiVersion: v1
 metadata:
   name: vol-secret-2
-  namespace: kube-system
+  namespace: juicefs-system
 kind: Secret
 ...
 ```
@@ -209,7 +209,7 @@ spec:
     fsType: juicefs
     nodePublishSecretRef:
       name: vol-secret-2
-      namespace: kube-system
+      namespace: juicefs-system
 ```
 
 For dynamic provisioning (if you aren't yet familiar, read [dynamic provisioning](#static-provisioning)).
@@ -234,9 +234,9 @@ metadata:
 provisioner: csi.juicefs.com
 parameters:
   csi.storage.k8s.io/provisioner-secret-name: vol-2
-  csi.storage.k8s.io/provisioner-secret-namespace: kube-system
+  csi.storage.k8s.io/provisioner-secret-namespace: juicefs-system
   csi.storage.k8s.io/node-publish-secret-name: vol-2
-  csi.storage.k8s.io/node-publish-secret-namespace: kube-system
+  csi.storage.k8s.io/node-publish-secret-namespace: juicefs-system
 ```
 
 ### Adding extra files / environment variables into Mount Pod {#mount-pod-extra-files}

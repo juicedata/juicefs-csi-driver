@@ -78,11 +78,18 @@ title: 安装
        repository: registry.example.com/k8scsi/csi-resizer
    ```
 
+1. 如果集群默认开启了 [Pod Security Admission](https://kubernetes.io/zh-cn/docs/concepts/security/pod-security-admission) 限制（比如 Talos Linux、启用 CIS profile 的 RKE2），需要先创建 `juicefs-system` 命名空间并打上 privileged 标签。CSI Controller、CSI Node 和 Mount Pod 都使用特权容器和 hostPath 卷，而这类集群通常只豁免 `kube-system`，会在其他命名空间拒绝创建这些 Pod：
+
+   ```shell
+   kubectl create namespace juicefs-system
+   kubectl label namespace juicefs-system pod-security.kubernetes.io/enforce=privileged
+   ```
+
 1. 安装 CSI 驱动：
 
    ```shell
    # 不论是初次安装还是后续的配置变更，都可以运行这一行命令达到效果
-   helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+   helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
    ```
 
 推荐将上方的 values 文件进行源码管理，这样一来就算配置不断变化，也能对其进行追溯和回滚。
@@ -123,12 +130,14 @@ kubectl 是较为简单直接的安装方式，如果你只是希望体验和评
      kubectl apply -f https://raw.githubusercontent.com/juicedata/juicefs-csi-driver/master/deploy/k8s_before_v1_18.yaml
      ```
 
+   上述清单会将 CSI 驱动安装在 `kube-system` 而不是 `juicefs-system`，后续命令中请将 `juicefs-system` 替换为 `kube-system`。
+
 ## 检查部署状态 {#verify-installation}
 
-用下方命令确认 CSI 驱动组件正常运行：
+用下方命令确认 CSI 驱动组件正常运行（如果使用 kubectl 安装，请改用 `-n kube-system`）：
 
 ```shell
-$ kubectl -n kube-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
+$ kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
 NAME                       READY   STATUS    RESTARTS   AGE
 juicefs-csi-controller-0   3/3     Running   0          22m
 juicefs-csi-node-v9tzb     3/3     Running   0          14m
@@ -168,7 +177,7 @@ webhook:
 重新安装，令配置生效：
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 :::warning
@@ -247,7 +256,7 @@ mountMode: process
 重新安装，令配置生效：
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 ### kubectl
@@ -304,14 +313,14 @@ sed --in-place --expression='s@enable-leader-election@leader-election@' k8s.yaml
 删除是安装的逆向操作，对于 Helm 安装的，执行以下命令即可：
 
 ```shell
-helm uninstall juicefs-csi-driver
+helm uninstall juicefs-csi-driver -n juicefs-system
 ```
 
 :::note
 Helm 卸载后，全局配置所使用的 ConfigMap `juicefs-csi-driver-config` 不会被自动删除，这是为了避免误删用户的自定义配置。如果确认不再需要，可以手动删除：
 
 ```shell
-kubectl -n kube-system delete configmap juicefs-csi-driver-config
+kubectl -n juicefs-system delete configmap juicefs-csi-driver-config
 ```
 
 :::

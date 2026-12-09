@@ -67,11 +67,18 @@ Installation requires Helm 3.1.0 and above, refer to the [Helm Installation Guid
        repository: registry.example.com/k8scsi/csi-resizer
    ```
 
+1. If your cluster enforces [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission) by default, such as Talos Linux or RKE2 with the CIS profile, create the `juicefs-system` namespace first and label it privileged. CSI Controller, CSI Node and Mount Pods run privileged containers with hostPath volumes, and such clusters usually exempt only `kube-system`, rejecting these Pods elsewhere:
+
+    ```shell
+    kubectl create namespace juicefs-system
+    kubectl label namespace juicefs-system pod-security.kubernetes.io/enforce=privileged
+    ```
+
 1. Execute below commands to deploy JuiceFS CSI Driver:
 
     ```shell
     # Use this command for both initial installation, and subsequent config changes
-    helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+    helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
     ```
 
 It's recommended that you include the values file used above in the version control system, so that any changes to the config can be restored.
@@ -112,12 +119,14 @@ kubectl is the simpler installation method compared to Helm, if you are simply t
      kubectl apply -f https://raw.githubusercontent.com/juicedata/juicefs-csi-driver/master/deploy/k8s_before_v1_18.yaml
      ```
 
+   These manifests install CSI Driver in `kube-system`, not `juicefs-system`. Use `kube-system` in place of `juicefs-system` in later commands.
+
 ## Verify installation {#verify-installation}
 
-Verify all CSI components are up and running:
+Verify all CSI components are up and running (use `-n kube-system` if CSI Driver was installed via kubectl):
 
 ```shell
-$ kubectl -n kube-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
+$ kubectl -n juicefs-system get pods -l app.kubernetes.io/name=juicefs-csi-driver
 NAME                       READY   STATUS    RESTARTS   AGE
 juicefs-csi-controller-0   3/3     Running   0          22m
 juicefs-csi-node-v9tzb     3/3     Running   0          14m
@@ -157,7 +166,7 @@ webhook:
 Reinstall to apply:
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 :::warning
@@ -233,7 +242,7 @@ mountMode: process
 Reinstall to apply:
 
 ```shell
-helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade --install juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system --create-namespace -f ./values-mycluster.yaml
 ```
 
 ### kubectl
@@ -290,14 +299,14 @@ sed --in-place --expression='s@enable-leader-election@leader-election@' k8s.yaml
 Uninstalling is the reverse operation of installation. For Helm-installed applications, you can execute the following command:
 
 ```shell
-helm uninstall juicefs-csi-driver
+helm uninstall juicefs-csi-driver -n juicefs-system
 ```
 
 :::note
 After Helm uninstall, the ConfigMap `juicefs-csi-driver-config` used for global configuration will not be automatically deleted, in order to preserve user's custom configuration. If it is no longer needed, you can manually delete it:
 
 ```shell
-kubectl -n kube-system delete configmap juicefs-csi-driver-config
+kubectl -n juicefs-system delete configmap juicefs-csi-driver-config
 ```
 
 :::

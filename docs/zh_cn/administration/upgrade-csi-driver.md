@@ -15,6 +15,7 @@ kubectl get pods -l app=juicefs-csi-node -ojsonpath='{range .items[*]}{..spec..i
 * 升级 CSI 驱动，会伴随着 JuiceFS 客户端（也就是 mount 镜像）的升级，不过不用担心，正在运行的 Mount Pod 并不受影响，应用滚升或重建以后才会生效
 * 如果已经通过[其他手段](../administration/upgrade-juicefs-client.md#update-mount-image)显式指定了 Mount 镜像，那么升级 CSI 驱动就不再“顺便”升级 JuiceFS 客户端版本了
 * 若需要单独升级 JuiceFS 客户端，而不升级 CSI 驱动，参考[「升级 JuiceFS 客户端」](./upgrade-juicefs-client.md)
+* 升级不会改变安装的命名空间。早期版本将 CSI 驱动安装在 `kube-system`，下方命令也以此为例；新安装默认使用 `juicefs-system`。请替换为 CSI 驱动实际所在的命名空间，并始终保持不变：Mount Pod 会留在创建时所在的命名空间，而 CSI 驱动只管理自己所在命名空间中的 Mount Pod
 
 ## 升级 CSI 驱动（容器挂载模式） {#upgrade}
 
@@ -192,7 +193,8 @@ storageClasses:
 kubectl delete -f k8s-online.yaml
 
 # 用 Helm 重装，不同集群的配置可以用不同的 values.yaml 文件来进行管理，比如 values-dev.yaml, values-prod.yaml。
-# CSI 驱动对安装命名空间没有特殊要求，你可以按需修改，比如 jfs-system。
+# 保持当前安装所在的命名空间（kubectl 安装为 kube-system）。已有的 Mount Pod 会留在该命名空间，
+# 安装到其他命名空间的 CSI 驱动不会管理它们。
 helm upgrade --install juicefs-csi-driver . -f values.yaml -n kube-system
 ```
 

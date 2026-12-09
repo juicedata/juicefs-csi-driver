@@ -40,7 +40,7 @@ If you have already installed CSI Dashboard in your cluster, we recommend using 
 
 ```shell
 # Modify the namespace according to your actual situation
-kubectl -n kube-system edit cm juicefs-csi-driver-config
+kubectl -n juicefs-system edit cm juicefs-csi-driver-config
 ```
 
 Edit the corresponding fields in the YAML. When editing the text, pay extra attention to the YAML hierarchy, as incorrect indentation will cause errors.
@@ -50,7 +50,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: juicefs-csi-driver-config
-  namespace: kube-system
+  namespace: juicefs-system
 data:
   config.yaml: |
     mountPodPatch:
@@ -62,7 +62,7 @@ After saving and exiting, as a precaution, check the CSI Node logs to ensure the
 
 ```shell
 # Modify the namespace according to your actual situation
-kubectl -n kube-system logs juicefs-csi-node-xxx --tail 100 -f
+kubectl -n juicefs-system logs juicefs-csi-node-xxx --tail 100 -f
 ```
 
 When the ConfigMap is reloaded, you will see a log message similar to the following:
@@ -102,19 +102,19 @@ defaultMountImage:
 After updating, use Helm to upgrade the installation. This field will be rendered and written to the CSI Node and CSI Controller definitions, which will then be restarted:
 
 ```shell
-helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n kube-system -f ./values-mycluster.yaml
+helm upgrade juicefs-csi-driver juicefs/juicefs-csi-driver -n juicefs-system -f ./values-mycluster.yaml
 ```
 
 If the CSI Driver was not installed using Helm but directly using Kubectl, you need to manually set the environment variables in the CSI Driver components:
 
 ```shell
 # Community edition
-kubectl -n kube-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
-kubectl -n kube-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
+kubectl -n juicefs-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
+kubectl -n juicefs-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_CE_MOUNT_IMAGE=juicedata/mount:ce-v1.3.1
 
 # Enterprise edition
-kubectl -n kube-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
-kubectl -n kube-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
+kubectl -n juicefs-system set env daemonset/juicefs-csi-node -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
+kubectl -n juicefs-system set env statefulset/juicefs-csi-controller -c juicefs-plugin JUICEFS_EE_MOUNT_IMAGE=juicedata/mount:ee-5.3.8-fc708b6
 ```
 
 After making the changes, do not forget to add these configurations to `k8s.yaml` to avoid losing the configuration on the next installation. Because managing configurations with the kubectl installation method is inconvenient, we recommend using the [Helm installation method](../getting_started.md#helm) for production clusters and planning a [migration to Helm](./upgrade-csi-driver.md#migrate-to-helm).
@@ -266,13 +266,13 @@ Since this is a temporary upgrade of the JuiceFS client in the CSI Node Service 
    KUBECTL=/path/to/kubectl
    JUICEFS_BIN=/path/to/new/juicefs
 
-   $KUBECTL -n kube-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
+   $KUBECTL -n juicefs-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
        xargs -L 1 -P 10 -I'{}' \
-       $KUBECTL -n kube-system cp $JUICEFS_BIN '{}':/tmp/juicefs -c juicefs-plugin
+       $KUBECTL -n juicefs-system cp $JUICEFS_BIN '{}':/tmp/juicefs -c juicefs-plugin
 
-   $KUBECTL -n kube-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
+   $KUBECTL -n juicefs-system get pods | grep juicefs-csi-node | awk '{print $1}' | \
        xargs -L 1 -P 10 -I'{}' \
-       $KUBECTL -n kube-system exec -i '{}' -c juicefs-plugin -- \
+       $KUBECTL -n juicefs-system exec -i '{}' -c juicefs-plugin -- \
        chmod a+x /tmp/juicefs && mv /tmp/juicefs /bin/juicefs
    ```
 

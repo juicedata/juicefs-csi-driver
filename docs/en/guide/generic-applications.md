@@ -219,7 +219,7 @@ kind: StatefulSet
 metadata:
   # name and namespace are customizable
   name: juicefs-cache-group
-  namespace: kube-system
+  namespace: juicefs-system
 spec:
   # cache group peer amount
   replicas: 1
