@@ -14,12 +14,41 @@
  * limitations under the License.
  */
 
-import React, { useEffect } from 'react'
+import React, { useMemo } from 'react'
 import { ProCard } from '@ant-design/pro-components'
 import { Alert, Table } from 'antd'
+import { Event } from 'kubernetes-types/core/v1'
 import { FormattedMessage } from 'react-intl'
 
 import { useEvents } from '@/hooks/use-api'
+
+const getEventTimestamp = (event: Event) =>
+  event.series?.lastObservedTime ||
+  event.lastTimestamp ||
+  event.eventTime ||
+  event.firstTimestamp ||
+  event.metadata?.creationTimestamp ||
+  ''
+
+const getEventTime = (event: Event) => {
+  const ts = getEventTimestamp(event)
+  if (!ts) {
+    return 0
+  }
+  const ms = new Date(ts).getTime()
+  return Number.isNaN(ms) ? 0 : ms
+}
+
+const getEventSource = (event: Event) =>
+  event.reportingComponent || event.source?.component || ''
+
+const compareEventTime = (a: Event, b: Event) => {
+  const diff = getEventTime(a) - getEventTime(b)
+  if (diff !== 0) {
+    return diff
+  }
+  return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+}
 
 const EventTable: React.FC<{
   source: 'pod' | 'pv' | 'pvc' | 'cachegroup'
@@ -28,14 +57,11 @@ const EventTable: React.FC<{
 }> = ({ source, namespace, name }) => {
   const { data, error, isLoading } = useEvents(source, namespace, name)
 
-  useEffect(() => {
-    if (data) {
-      data.sort((a, b) => {
-        const aTime = new Date(a.firstTimestamp || a.eventTime || 0).getTime()
-        const bTime = new Date(b.firstTimestamp || b.eventTime || 0).getTime()
-        return bTime - aTime
-      })
+  const sortedData = useMemo(() => {
+    if (!data) {
+      return data
     }
+    return [...data].sort((a, b) => compareEventTime(b, a))
   }, [data])
 
   return (
@@ -43,13 +69,14 @@ const EventTable: React.FC<{
       {source === 'cachegroup' && error && (
         <Alert type="error" message={<FormattedMessage id="eventLoadFailed" />} />
       )}
-      <Table
+      <Table<Event>
         loading={isLoading}
         locale={source === 'cachegroup' ? { emptyText: <FormattedMessage id="noRecords" /> } : undefined}
         columns={[
           {
             title: <FormattedMessage id="type" />,
             dataIndex: 'type',
+            sorter: (a, b) => (a.type || '').localeCompare(b.type || ''),
             render: (value) =>
               source === 'cachegroup' && (value === 'Normal' || value === 'Warning')
                 ? <FormattedMessage id={value === 'Normal' ? 'cacheEventNormal' : 'cacheEventWarning'} />
@@ -58,29 +85,32 @@ const EventTable: React.FC<{
           {
             title: <FormattedMessage id="reason" />,
             dataIndex: 'reason',
+            sorter: (a, b) => (a.reason || '').localeCompare(b.reason || ''),
           },
           {
             title: <FormattedMessage id="createAt" />,
+            key: 'time',
             width: 160,
+            defaultSortOrder: 'descend',
+            sorter: compareEventTime,
             render: (_, record) => {
-              const t = record.firstTimestamp || record.eventTime || ''
-              return new Date(t).toLocaleString()
+              const t = getEventTimestamp(record)
+              return t ? new Date(t).toLocaleString() : '-'
             },
           },
           {
             title: <FormattedMessage id="from" />,
-            render: (_, record) => {
-              const report =
-                record.reportingComponent || record.source?.component
-              return report || ''
-            },
+            key: 'from',
+            sorter: (a, b) =>
+              getEventSource(a).localeCompare(getEventSource(b)),
+            render: (_, record) => getEventSource(record),
           },
           {
             title: <FormattedMessage id="message" />,
             dataIndex: 'message',
           },
         ]}
-        dataSource={data}
+        dataSource={sortedData}
         size="small"
         pagination={false}
         rowKey={(c) => c.metadata?.uid || ''}
