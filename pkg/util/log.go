@@ -95,12 +95,21 @@ var urlArgKeys = []string{"bucket", "bucket2"}
 // before the next "/".
 var urlUserInfo = regexp.MustCompile(`^(\$')?((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?[^/]*@`)
 
+// mysqlDSN matches a MySQL DSN, [mysql://]user:password@net(address)/dbname,
+// inside $'...' quoting or not. Its password may hold "/" and "@", so the user
+// information ends at the last "@" before the address, as the MySQL driver
+// reads it.
+var mysqlDSN = regexp.MustCompile(`^(\$')?(mysql://)?([^/:]*:.*)@(\w*\([^)]*\)/[^/]*)$`)
+
+// urlScheme matches the scheme of a URL, such as https://.
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
 // StripSecretArgs returns a copy of the arguments of a juicefs command, such as
 // the ones GenFormatCmd and GenAuthCmd return, for logging: the value of every
 // --<key>=<value> option whose key StripSecret masks, or a session token, is
 // replaced with ***, and the user information of a --bucket or --bucket2 URL
-// with ***. A value that is a reference to an environment variable, ${name},
-// is kept.
+// or MySQL DSN with ***. A value that is a reference to an environment
+// variable, ${name}, is kept.
 func StripSecretArgs(args []string) []string {
 	stripped := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -123,6 +132,10 @@ func stripArg(arg string) string {
 		return prefix + "***"
 	}
 	if ContainsString(urlArgKeys, key) {
+		// the user information of a URL holds no "/", the password of a MySQL DSN may
+		if m := mysqlDSN.FindStringSubmatch(value); m != nil && !urlScheme.MatchString(m[3]) {
+			return prefix + m[1] + m[2] + "***@" + m[4]
+		}
 		return prefix + urlUserInfo.ReplaceAllString(value, "${1}${2}***@")
 	}
 	return arg
