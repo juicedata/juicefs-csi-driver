@@ -557,6 +557,16 @@ export function getHost(): string {
   return `${protocol}://${host}`
 }
 
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 export async function apiFetch<T = unknown>(
   url: string,
   init?: RequestInit,
@@ -564,12 +574,19 @@ export async function apiFetch<T = unknown>(
   const response = await fetch(`${getHost()}${getBasePath()}${url}`, init)
   if (!response.ok) {
     const errorText = await response.text()
-    throw Object.assign(new Error(errorText), { status: response.status })
+    throw new ApiError(errorText, response.status)
   }
-  if (response.status === 204 || response.status === 205) {
+  return parseJSONResponse<T>(response)
+}
+
+// parseJSONResponse tolerates successful responses without a body (e.g. 204 or
+// an empty 200) instead of failing with "Unexpected end of JSON input".
+export async function parseJSONResponse<T>(response: Response): Promise<T> {
+  const text = await response.text()
+  if (!text.trim()) {
     return undefined as T
   }
-  return response.json() as Promise<T>
+  return JSON.parse(text) as T
 }
 
 export async function apiFetchBlob(

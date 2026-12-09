@@ -106,34 +106,34 @@ func TestFilterSortAndPaginateCacheGroupWorkers(t *testing.T) {
 	}
 }
 
-func TestEnsureNodeSelectorLabels(t *testing.T) {
-	tests := []struct {
-		name       string
-		labels     map[string]string
-		selector   map[string]string
-		wantLabels map[string]string
-		wantUpdate bool
-	}{
-		{name: "initializes missing labels", selector: map[string]string{"role": "cache"}, wantLabels: map[string]string{"role": "cache"}, wantUpdate: true},
-		{name: "keeps matching labels", labels: map[string]string{"role": "cache"}, selector: map[string]string{"role": "cache"}, wantLabels: map[string]string{"role": "cache"}},
-		{name: "corrects mismatched values", labels: map[string]string{"role": "compute", "other": "kept"}, selector: map[string]string{"role": "cache"}, wantLabels: map[string]string{"role": "cache", "other": "kept"}, wantUpdate: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			labels, updated := ensureNodeSelectorLabels(tt.labels, tt.selector)
-			if updated != tt.wantUpdate {
-				t.Fatalf("updated = %v, want %v", updated, tt.wantUpdate)
-			}
-			if len(labels) != len(tt.wantLabels) {
-				t.Fatalf("labels = %#v, want %#v", labels, tt.wantLabels)
-			}
-			for key, value := range tt.wantLabels {
-				if labels[key] != value {
-					t.Errorf("labels[%q] = %q, want %q", key, labels[key], value)
-				}
-			}
-		})
-	}
+func TestBuildNodeLabelPatch(t *testing.T) {
+	t.Run("add labels", func(t *testing.T) {
+		patchBytes, err := buildNodeLabelPatch(map[string]string{"role": "cache"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]map[string]map[string]any
+		if err := json.Unmarshal(patchBytes, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["metadata"]["labels"]["role"] != "cache" {
+			t.Fatalf("patch = %s, want role=cache", string(patchBytes))
+		}
+	})
+	t.Run("remove labels", func(t *testing.T) {
+		patchBytes, err := buildNodeLabelPatch(map[string]string{"role": "cache"}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]map[string]map[string]any
+		if err := json.Unmarshal(patchBytes, &got); err != nil {
+			t.Fatal(err)
+		}
+		val, exists := got["metadata"]["labels"]["role"]
+		if !exists || val != nil {
+			t.Fatalf("patch = %s, want role=null", string(patchBytes))
+		}
+	})
 }
 
 func TestListCacheGroupWorkersOnlyListsRequestedNamespace(t *testing.T) {

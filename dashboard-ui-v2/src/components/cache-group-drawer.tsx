@@ -40,6 +40,7 @@ import YAML from 'yaml'
 import SecretNameInput from './secret-name-input'
 import { useNodes } from '@/hooks/use-api'
 import { CacheGroup } from '@/types/k8s'
+import { ApiError } from '@/utils'
 import {
   k8sResourceNameRe,
   validateCPUQuantity,
@@ -225,10 +226,12 @@ export default function CacheGroupDrawer({
   initialGroup,
   onClose,
   onSave,
+  onReload,
 }: {
   initialGroup?: CacheGroup
   onClose: () => void
   onSave: (body: CacheGroup) => Promise<void>
+  onReload?: () => Promise<CacheGroup | undefined>
 }) {
   const intl = useIntl()
   const t = (id: string) => intl.formatMessage({ id })
@@ -245,6 +248,8 @@ export default function CacheGroupDrawer({
   const [mode, setMode] = useState<'form' | 'yaml'>('form')
   const [yaml, setYaml] = useState(initialYaml)
   const [submitting, setSubmitting] = useState(false)
+  const [conflict, setConflict] = useState(false)
+  const [reloading, setReloading] = useState(false)
   const [form] = Form.useForm<CreateValues>()
   const namespace = Form.useWatch('namespace', form)
   const updateStrategy = Form.useWatch('updateStrategy', form)
@@ -265,6 +270,28 @@ export default function CacheGroupDrawer({
     </>
   )
 
+  const reloadLatest = async () => {
+    if (!onReload) return
+    setReloading(true)
+    try {
+      const latest = await onReload()
+      if (!latest) return
+      const nextYaml = YAML.stringify(omit(latest, ['metadata.managedFields']))
+      const nextValues = valuesFromYaml(nextYaml, t('cacheGroupYamlInvalid'))
+      setYaml(nextYaml)
+      form.resetFields()
+      form.setFieldsValue(
+        nextValues as unknown as Parameters<typeof form.setFieldsValue>[0],
+      )
+      syncedValues.current = cloneDeep(nextValues)
+      setConflict(false)
+    } catch (err) {
+      message.error((err as Error).message)
+    } finally {
+      setReloading(false)
+    }
+  }
+
   const save = async (body: CacheGroup) => {
     setSubmitting(true)
     try {
@@ -276,8 +303,12 @@ export default function CacheGroupDrawer({
         throw new Error(t('cacheGroupIdentityImmutable'))
       }
       await onSave(body)
+      setConflict(false)
       onClose()
     } catch (err) {
+      if (initialGroup && err instanceof ApiError && err.status === 409) {
+        setConflict(true)
+      }
       const text = (err as Error).message
       try {
         message.error((JSON.parse(text) as { error: string }).error || text)
@@ -567,6 +598,22 @@ export default function CacheGroupDrawer({
         </Space>
       }
     >
+      {conflict && (
+        <Alert
+          type="warning"
+          showIcon
+          message={t('cacheGroupConflictTitle')}
+          description={t('cacheGroupConflictDescription')}
+          action={
+            onReload ? (
+              <Button size="small" loading={reloading} onClick={reloadLatest}>
+                {t('cacheGroupReloadLatest')}
+              </Button>
+            ) : undefined
+          }
+          style={{ marginBottom: 16 }}
+        />
+      )}
       <Radio.Group
         value={mode}
         onChange={(event) => switchMode(event.target.value)}

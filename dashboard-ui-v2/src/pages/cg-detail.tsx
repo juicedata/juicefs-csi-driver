@@ -135,7 +135,7 @@ const CgDetail: React.FC<{
             <Button onClick={() => setIsModalOpen(true)}>
               <FormattedMessage id="edit" />
             </Button>
-            {isModalOpen && <CacheGroupDrawer initialGroup={data} onClose={() => setIsModalOpen(false)} onSave={async (body) => {
+            {isModalOpen && <CacheGroupDrawer initialGroup={data} onClose={() => setIsModalOpen(false)} onReload={() => mutate()} onSave={async (body) => {
               await updateCg.execute({ body })
               await mutate()
               message.success(<FormattedMessage id="storageSaved" />)
