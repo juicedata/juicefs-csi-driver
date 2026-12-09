@@ -85,7 +85,18 @@ It's recommended that you include the values file used above in the version cont
 
 ## kubectl {#kubectl}
 
-kubectl is the simpler installation method compared to Helm, if you are simply trying to evaluate CSI Driver, this is recommended, **but in a production environment, installing via kubectl is strongly advised against**, because any configuration changes require manual editing, and can easily cause trouble if you are not familiar with CSI Controller. If you'd like to enable advanced features (e.g. [enable pathPattern](./guide/configurations.md#using-path-pattern)), or just want to manage resources easier, consider installing via Helm.
+:::warning Planned Deprecation
+The static manifests `deploy/k8s.yaml` (and `deploy/k8s_before_v1_18.yaml`) are planned for deprecation in future versions and are no longer recommended.
+
+Their default deployment configuration is no longer secure, and static YAML cannot dynamically generate credentials or manage security settings as flexibly as the Helm chart, including:
+
+* **CSI Dashboard runs without authentication by default**: `deploy/k8s.yaml` does not configure authentication for the Dashboard, leaving it running unauthenticated by default (whereas the Helm chart enables HTTP Basic Auth with a generated random password by default).
+* **Installs into `kube-system` by default**: components are not isolated from cluster system workloads (whereas Helm installation defaults to a dedicated `juicefs-system` namespace).
+
+For new deployments, use [Helm](#helm). If your workflow requires applying static manifests via `kubectl`, render them with `helm template` instead. For existing clusters installed with `deploy/k8s.yaml`, [migrate to Helm](./administration/upgrade-csi-driver.md#migrate-to-helm) as soon as possible.
+:::
+
+In addition, maintaining static manifests with `kubectl` means any configuration change or upgrade requires manual diffing and editing, which is error-prone. To enable advanced features (e.g., [enable pathPattern](./guide/configurations.md#using-path-pattern)) or manage resources more reliably, install via [Helm](#helm).
 
 1. Check kubelet root directory
 

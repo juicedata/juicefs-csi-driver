@@ -112,6 +112,10 @@ v0.10.0 开始，JuiceFS 客户端与 CSI 驱动进行了分离，升级 CSI 驱
 
 ### 通过 kubectl 升级 {#kubectl-upgrade}
 
+:::warning 计划弃用
+静态部署清单 `deploy/k8s.yaml` 计划在后续版本中弃用。其默认部署方式已不再安全（例如 CSI Dashboard 默认不启用鉴权、组件默认部署在 `kube-system` 命名空间），请尽快参考下一小节[迁移到 Helm 安装方式](#migrate-to-helm)。
+:::
+
 如果你使用 kubectl 的安装方式，我们不建议你对 `k8s.yaml` 做任何定制修改，这些修改将会在升级时带来沉重的负担：你需要对新旧版本的 `k8s.yaml` 进行 diff 比对，辨认出哪些改动是需要保留的，哪些改动则是新版 CSI 驱动所需要的、应当覆盖。随着你的修改增多，这些工作会变得十分艰难。
 
 因此如果你的生产集群仍在使用 kubectl 安装方式，务必尽快切换成 Helm 安装方式（参考下一小节了解如何迁移到 Helm 安装方式）。考虑到默认的容器挂载模式是一个[解耦架构](../introduction.md#architecture)，卸载 CSI 驱动并不影响正在运行的服务，你可以放心地卸载、[使用 Helm 重新安装 CSI 驱动](../getting_started.md#helm)，享受更便利的升级流程。

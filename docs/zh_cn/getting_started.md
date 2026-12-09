@@ -96,7 +96,18 @@ title: 安装
 
 ## kubectl {#kubectl}
 
-kubectl 是较为简单直接的安装方式，如果你只是希望体验和评估 CSI 驱动，推荐这种安装方式，**但在生产环境则不推荐这样安装**：用 kubectl 直接安装的话，意味着后续对 CSI 驱动的任何配置修改都需要手动操作，若不熟悉极容易出错。如果你希望开启某些 CSI 驱动的高级特性（例如[「启用 pathPattern」](./guide/configurations.md#using-path-pattern)），或者想要更加体系化地管理资源，请优先选用 [Helm 安装方式](#helm)。
+:::warning 计划弃用
+静态部署清单 `deploy/k8s.yaml`（以及 `deploy/k8s_before_v1_18.yaml`）计划在后续版本中弃用，不再推荐使用。
+
+静态清单的默认部署方式已存在安全风险，且无法像 Helm Chart 那样在安装时动态生成凭据或灵活管理安全配置，包括但不限于：
+
+* **CSI Dashboard 默认无鉴权**：`deploy/k8s.yaml` 不会为 Dashboard 配置访问认证，Dashboard 会以不鉴权的方式运行（而 Helm Chart 默认启用 HTTP Basic Auth 并生成随机密码）。
+* **默认部署在 `kube-system` 命名空间**：未与集群核心系统组件隔离（Helm 安装默认使用独立的 `juicefs-system` 命名空间）。
+
+新部署请使用 [Helm 安装方式](#helm)；如果确需通过 `kubectl` 应用静态 YAML，建议使用 `helm template` 渲染配置后再部署。已通过 `deploy/k8s.yaml` 安装的集群，建议尽快[迁移到 Helm](./administration/upgrade-csi-driver.md#migrate-to-helm)。
+:::
+
+此外，使用 `kubectl` 直接维护静态清单意味着后续对 CSI 驱动的任何配置修改和版本升级都需要手动比对与编辑，极易出错。如果你希望开启 CSI 驱动的高级特性（例如[「启用 pathPattern」](./guide/configurations.md#using-path-pattern)），或者更加体系化地管理资源，请使用 [Helm 安装方式](#helm)。
 
 1. 检查 kubelet 根目录
 

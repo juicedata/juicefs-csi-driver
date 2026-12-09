@@ -44,6 +44,10 @@ kubectl -n kube-system get cm juicefs-csi-driver-config -oyaml > juicefs-csi-dri
 
 ### Upgrade via kubectl {#kubectl-upgrade}
 
+:::warning Planned Deprecation
+The static manifest `deploy/k8s.yaml` is planned for deprecation in future versions. Its default deployment configuration is no longer secure (for example, CSI Dashboard runs without authentication by default and components are installed into `kube-system`). Follow the next section to [migrate to Helm](#migrate-to-helm) as soon as possible.
+:::
+
 If you are to install via kubectl, we advise you against any modifications upon the `k8s.yaml`, as this introduces toil when you carry out upgrades in the future: you'll have to review every difference between versions, and decide what part of change is introduced by the upgrade, and what should be preserved as needed customizations. The toil will grow with more customizations, and should absolutely be avoided on production environments.
 
 So if you're still using kubectl to manage installations, switch to Helm whenever possible. Considering the default mount mode is [a decoupled architecture](../introduction.md#architecture), uninstalling CSI Driver doesn't interfere with existing PVs, so you can switch to Helm installation with ease, and enjoy a much easier maintenance.
