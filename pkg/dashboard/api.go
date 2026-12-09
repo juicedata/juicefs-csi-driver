@@ -41,7 +41,6 @@ type API struct {
 	secretManagementEnabled bool
 	// for cached resources
 	cachedReader client.Reader
-	apiReader    client.Reader
 	mgrClient    client.Client
 	client       *k8sclient.K8sClient
 	kubeconfig   *rest.Config
@@ -66,7 +65,6 @@ func NewAPI(ctx context.Context, sysNamespace string, client client.Client, conf
 		enableManager:           enableManager,
 		secretManagementEnabled: !strings.EqualFold(strings.TrimSpace(os.Getenv("ENABLE_SECRET_MANAGEMENT")), "false"),
 		cachedReader:            client,
-		apiReader:               client,
 		mgrClient:               client,
 		client:                  k8sClient,
 		kubeconfig:              config,
@@ -78,21 +76,6 @@ func NewAPI(ctx context.Context, sysNamespace string, client client.Client, conf
 		jobSvc:                  jobs.NewJobService(client, enableManager),
 	}
 	return api
-}
-
-// SetAPIReader sets an uncached reader talking directly to the Kubernetes API server.
-func (api *API) SetAPIReader(reader client.Reader) {
-	if reader == nil {
-		return
-	}
-	api.apiReader = reader
-}
-
-func (api *API) directReader() client.Reader {
-	if api.apiReader != nil {
-		return api.apiReader
-	}
-	return api.mgrClient
 }
 
 func (api *API) Handle(group *gin.RouterGroup) {

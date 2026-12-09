@@ -139,7 +139,6 @@ func (api *API) updateCacheGroup() gin.HandlerFunc {
 		}
 
 		expectedGeneration := body.Generation
-		reader := api.directReader()
 		cgResource := schema.GroupResource{
 			Group:    juicefsiov1.GroupVersion.Group,
 			Resource: "cachegroups",
@@ -151,7 +150,7 @@ func (api *API) updateCacheGroup() gin.HandlerFunc {
 			return nonRetriableErr == nil && apierrors.IsConflict(err)
 		}, func() error {
 			latest := juicefsiov1.CacheGroup{}
-			if err := reader.Get(c, key, &latest); err != nil {
+			if err := api.mgrClient.Get(c, key, &latest); err != nil {
 				return err
 			}
 			if !latest.DeletionTimestamp.IsZero() {

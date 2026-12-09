@@ -257,18 +257,14 @@ func TestUpdateCacheGroupSucceedsWhenOnlyStatusChanged(t *testing.T) {
 			CacheSize: "10Gi",
 		},
 	}
-	staleCacheCG := serverCG.DeepCopy()
-	staleCacheCG.ResourceVersion = "100"
-
 	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, serverCG).Build()
-	staleReader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, staleCacheCG).Build()
 	api := &API{
-		cachedReader: staleReader,
-		apiReader:    liveClient,
+		cachedReader: liveClient,
 		mgrClient:    liveClient,
 	}
 
-	reqBody := *staleCacheCG.DeepCopy()
+	reqBody := *serverCG.DeepCopy()
+	reqBody.ResourceVersion = "100"
 	reqBody.Finalizers = nil
 	reqBody.Labels = map[string]string{"env": "prod"}
 	reqBody.Spec.Worker.Template.Image = "juicedata/mount:ee-5.5.0"
@@ -321,7 +317,6 @@ func TestUpdateCacheGroupRetriesOnTransientConflict(t *testing.T) {
 	flaky := &conflictOnceClient{Client: baseClient, conflictsLeft: 1}
 	api := &API{
 		cachedReader: baseClient,
-		apiReader:    baseClient,
 		mgrClient:    flaky,
 	}
 
@@ -363,7 +358,6 @@ func TestUpdateCacheGroupRejectsSpecGenerationConflict(t *testing.T) {
 	wrapped := &conflictOnceClient{Client: baseClient}
 	api := &API{
 		cachedReader: baseClient,
-		apiReader:    baseClient,
 		mgrClient:    wrapped,
 	}
 
@@ -400,7 +394,7 @@ func TestUpdateCacheGroupValidatesUpdatedBodyAndIdentity(t *testing.T) {
 		},
 	}
 	baseClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, serverCG).Build()
-	api := &API{cachedReader: baseClient, apiReader: baseClient, mgrClient: baseClient}
+	api := &API{cachedReader: baseClient, mgrClient: baseClient}
 
 	t.Run("rejects name change", func(t *testing.T) {
 		body := *serverCG.DeepCopy()
@@ -426,7 +420,7 @@ func TestUpdateCacheGroupValidatesUpdatedBodyAndIdentity(t *testing.T) {
 		deletingCG.DeletionTimestamp = &now
 		deletingCG.Finalizers = []string{"juicefs.io/finalizer"}
 		delClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, deletingCG).Build()
-		delAPI := &API{cachedReader: delClient, apiReader: delClient, mgrClient: delClient}
+		delAPI := &API{cachedReader: delClient, mgrClient: delClient}
 
 		w := invokeUpdateCacheGroup(t, delAPI, "default", "train-data-cache", *serverCG.DeepCopy())
 		if w.Code != http.StatusConflict {
