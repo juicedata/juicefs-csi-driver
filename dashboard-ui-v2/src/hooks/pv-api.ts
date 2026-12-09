@@ -20,6 +20,7 @@ import useSWR from 'swr'
 
 import { PVCPagingListArgs, PVPagingListArgs, SCPagingListArgs } from '@/types'
 import { PV, PVC, PVCBasicInfo, PVCWithUniqueId } from '@/types/k8s.ts'
+import { apiFetch } from '@/utils'
 
 export function useSCs(args: SCPagingListArgs) {
   const order = args.sort?.['time'] || 'ascend'
@@ -96,8 +97,16 @@ export function usePVCsWithUniqueId(namespacedName?: string) {
     namespace = s[0]
     name = s[1]
   }
-  return useSWR<PVCWithUniqueId>(
+  return useSWR<PVCWithUniqueId | null>(
     name ? `/api/v1/pvc/${namespace}/${name}/uniqueid` : ``,
+    async (url: string) => {
+      try {
+        return await apiFetch<PVCWithUniqueId>(url)
+      } catch (error) {
+        if ((error as Error & { status?: number }).status === 404) return null
+        throw error
+      }
+    },
   )
 }
 

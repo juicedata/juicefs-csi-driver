@@ -31,6 +31,7 @@ import {
 } from 'antd'
 import { FormattedMessage } from 'react-intl'
 import { useNavigate } from 'react-router-dom'
+import { useDebounceValue } from 'usehooks-ts'
 
 import PodToUpgradeTable from '@/components/pod-to-upgrade-table.tsx'
 import {
@@ -50,8 +51,8 @@ const BatchUpgradeModal: React.FC<{
   const { modalOpen, onOk, onCancel } = props
 
   const [selectedPVCName, setSelectedPVCName] = useState('')
-  const { data: selectedPVC } = usePVCsWithUniqueId(selectedPVCName)
-  const [uniqueId, setUniqueId] = useState('')
+  const [debouncedPVCName] = useDebounceValue(selectedPVCName, 400)
+  const { data: selectedPVC } = usePVCsWithUniqueId(debouncedPVCName)
   const { data: pvcs, isValidating: pvcsLoading } = usePVCsBasicInfo()
 
   const [targetKind, setTargetKind] = useState<'mountPod' | 'sidecar'>(
@@ -114,20 +115,21 @@ const BatchUpgradeModal: React.FC<{
 
   const nodeOptions = allNodes.map((item) => ({ value: item }))
 
-  useEffect(() => {
-    // keep uniqueId in sync with the typed PVC selection; reset it when the
-    // typed text no longer matches the resolved PVC to avoid upgrading all
-    // PVCs with a stale uniqueId
-    const resolved = selectedPVC?.PVC
-      ? `${selectedPVC.PVC.metadata?.namespace}/${selectedPVC.PVC.metadata?.name}`
+  const resolvedPVCName = selectedPVC?.PVC
+    ? `${selectedPVC.PVC.metadata?.namespace}/${selectedPVC.PVC.metadata?.name}`
+    : ''
+  const uniqueId =
+    selectedPVCName === debouncedPVCName && resolvedPVCName === selectedPVCName
+      ? selectedPVC?.UniqueId || ''
       : ''
-    setUniqueId(resolved === selectedPVCName ? selectedPVC?.UniqueId || '' : '')
-  }, [selectedPVC, selectedPVCName])
+  const pvcNotFound =
+    selectedPVCName !== '' &&
+    selectedPVCName === debouncedPVCName &&
+    selectedPVC === null
 
   useEffect(() => {
     if (targetKind === 'sidecar') {
       setSelectedPVCName('')
-      setUniqueId('')
       setDiffPods([])
       setSidecarPage((prev) => ({ ...prev, current: 1 }))
     }
@@ -224,30 +226,27 @@ const BatchUpgradeModal: React.FC<{
                     setNewJobName(v.target.value)
                   }}
                 />
-                <AutoComplete
-                  key="select pvc"
-                  style={{ width: 200 }}
-                  value={selectedPVCName}
-                  options={getAllPVCs(pvcs?.pvcs || [])}
-                  filterOption={(inputValue, option) =>
-                    option!.value
-                      .toUpperCase()
-                      .indexOf(inputValue.toUpperCase()) !== -1
+                <Tooltip
+                  title={
+                    pvcNotFound ? <FormattedMessage id="pvcNotFound" /> : undefined
                   }
-                  notFoundContent={pvcsLoading ? null : undefined}
-                  popupRender={(menu) => (
-                    <>
-                      {pvcsLoading && (
-                        <div style={{ padding: 8, textAlign: 'center' }}>
-                          <Spin size="small" />
-                        </div>
-                      )}
-                      {menu}
-                    </>
-                  )}
-                  placeholder={<FormattedMessage id="selectPVC" />}
-                  onChange={(value) => setSelectedPVCName(value || '')}
-                />
+                >
+                  <AutoComplete
+                    key="select pvc"
+                    style={{ width: 200 }}
+                    value={selectedPVCName}
+                    status={pvcNotFound ? 'error' : undefined}
+                    options={getAllPVCs(pvcs?.pvcs || [])}
+                    filterOption={(inputValue, option) =>
+                      option!.value
+                        .toUpperCase()
+                        .indexOf(inputValue.toUpperCase()) !== -1
+                    }
+                    suffixIcon={pvcsLoading ? <Spin size="small" /> : null}
+                    placeholder={<FormattedMessage id="selectPVC" />}
+                    onChange={(value) => setSelectedPVCName(value || '')}
+                  />
+                </Tooltip>
                 <AutoComplete
                   key="select node"
                   style={{ width: 200 }}
@@ -258,17 +257,7 @@ const BatchUpgradeModal: React.FC<{
                       .toUpperCase()
                       .indexOf(inputValue.toUpperCase()) !== -1
                   }
-                  notFoundContent={nodesLoading ? null : undefined}
-                  popupRender={(menu) => (
-                    <>
-                      {nodesLoading && (
-                        <div style={{ padding: 8, textAlign: 'center' }}>
-                          <Spin size="small" />
-                        </div>
-                      )}
-                      {menu}
-                    </>
-                  )}
+                  suffixIcon={nodesLoading ? <Spin size="small" /> : null}
                   placeholder="All Nodes"
                   onChange={(value) => setSelectedNode(value || '')}
                 />
