@@ -85,6 +85,7 @@ juicefs clone -p /mnt/jfs/.snapshots/source/snap /mnt/jfs/destination
 		{"old cache option", "target", "destination", "", true},
 		{"Unicode", "target", "каталог", "", true},
 		{"literal path", "target", "team@v1+build", "", true},
+		{"colon in path", "target", "team:one", "", true},
 		{"old mount order", "target", "destination", "", true},
 		{"absolute", "target", "/group/one", "", true},
 		{"other PVC", "other", "destination", "", false},
@@ -115,7 +116,7 @@ juicefs clone -p /mnt/jfs/.snapshots/source/snap /mnt/jfs/destination
 				secret.Data["jfsSettings"] = []byte(`{"VolumeId":"source","Options":["subdir=/archive","debug"]}`)
 				config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{MountOptions: []string{"subdir=/archive", "debug"}}}
 				*oldCmd = strings.ReplaceAll(*oldCmd, "-o background", "-o subdir=/archive,debug,background")
-			case "Unicode", "absolute", "literal path":
+			case "Unicode", "absolute", "literal path", "colon in path":
 				*oldCmd = strings.ReplaceAll(*oldCmd, "/mnt/jfs/destination", "/mnt/jfs/"+tc.destination)
 			}
 			client := fake.NewSimpleClientset(secret, historical, sourcePV, sourcePVC)

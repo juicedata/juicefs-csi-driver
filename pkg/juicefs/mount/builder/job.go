@@ -120,7 +120,7 @@ func (r *JobBuilder) LegacyRestoreScript(job *batchv1.Job, snapshot, source, tar
 	}
 	for _, value := range []string{snapshot, source, target, dest} {
 		if value == "" || strings.IndexFunc(value, func(ch rune) bool {
-			return !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && !unicode.IsMark(ch) && !strings.ContainsRune("/._-+@", ch)
+			return !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && !unicode.IsMark(ch) && !strings.ContainsRune("/._-+@:", ch)
 		}) >= 0 {
 			return ""
 		}
