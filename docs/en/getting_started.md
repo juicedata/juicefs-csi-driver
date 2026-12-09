@@ -86,7 +86,7 @@ It's recommended that you include the values file used above in the version cont
 ## kubectl {#kubectl}
 
 :::warning Planned Deprecation
-The static manifests `deploy/k8s.yaml` (and `deploy/k8s_before_v1_18.yaml`) are planned for deprecation in future versions and are no longer recommended.
+The static manifests `deploy/k8s.yaml` (and `deploy/k8s_before_v1_18.yaml`) will **no longer be updated starting from v0.35.0** (`v0.34.x` is the last maintained release series) and will be **removed in v0.36.0**. They are no longer recommended.
 
 Their default deployment configuration is no longer secure, and static YAML cannot dynamically generate credentials or manage security settings as flexibly as the Helm chart, including:
 
@@ -191,6 +191,10 @@ kubectl label namespace $NS juicefs.com/enable-injection=true --overwrite
 ```
 
 ### kubectl
+
+:::warning Planned Deprecation
+The static manifests and install script for sidecar mode (`deploy/webhook.yaml`, `deploy/webhook-with-certmanager.yaml`, and `scripts/juicefs-csi-webhook-install.sh`) share the same security limitations (such as an unauthenticated CSI Dashboard by default and installing into `kube-system`). They will **no longer be updated starting from v0.35.0** and will be **removed in v0.36.0**. Use [Helm](#helm) instead.
+:::
 
 The files used for installation are generated using a script, which isn't ideal for source code management, while making it difficult to upgrade CSI Driver. Please don't install via kubectl in a production environment.
 
