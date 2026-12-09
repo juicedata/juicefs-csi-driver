@@ -162,8 +162,17 @@ func TestRestoreSnapshotTarget(t *testing.T) {
 	for _, tc := range []struct{ volume, options, dest string }{
 		{"plain", "", "nested/target"},
 		{"scoped", "ro,subdir=/my data", "my data/nested/target"},
+		{"equivalent", "subdir=/z,subdir=/z/", "z/nested/target"},
+		{"conflict", "subdir=/a,subdir=/z", ""},
+		{"reverse-conflict", "subdir=/z,subdir=/a", ""},
 	} {
+		job = nil
 		err := driver.RestoreSnapshot(t.Context(), "snap", "source", tc.volume, "nested/target", map[string]string{"name": "jfs"}, map[string]string{"mountOptions": tc.options})
+		if tc.dest == "" {
+			require.ErrorContains(t, err, "conflicting subdir")
+			require.Nil(t, job)
+			continue
+		}
 		require.ErrorIs(t, err, stop)
 		require.Equal(t, []string{"clone", "-p", "/mnt/jfs/.snapshots/source/snap", "/mnt/jfs/" + tc.dest}, restoreCloneArgs(t, job))
 	}

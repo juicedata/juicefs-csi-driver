@@ -321,13 +321,16 @@ func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC
 		})
 		candidates = append(candidates, patch)
 	}
-	var last, sorted string
+	var optionRoot string
+	var conflictingSubdirs bool
 	for _, opt := range options {
 		if v, ok := SubdirOption(opt); ok {
-			last = v
-			if v > sorted {
-				sorted = v
+			dir := path.Join("/", v)
+			if optionRoot != "" && optionRoot != dir {
+				conflictingSubdirs = true
+				break
 			}
+			optionRoot = dir
 		}
 	}
 	var root string
@@ -342,10 +345,10 @@ func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC
 			}
 		}
 		if !overridden {
-			if path.Join("/", last) != path.Join("/", sorted) {
-				return "", fmt.Errorf("conflicting subdir options select different directories for sidecar and Mount Pod")
+			if conflictingSubdirs {
+				return "", fmt.Errorf("conflicting subdir options for restore target")
 			}
-			value = last
+			value = optionRoot
 		} else {
 			if strings.Contains(value, "${MOUNT_POINT}") {
 				return "", fmt.Errorf("snapshot subdir depends on the published MOUNT_POINT")
