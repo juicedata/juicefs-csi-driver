@@ -18,7 +18,9 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"sort"
 	"strconv"
@@ -31,8 +33,11 @@ import (
 	operatorutils "github.com/juicedata/juicefs-operator/pkg/utils"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -114,29 +119,69 @@ func (api *API) updateCacheGroup() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		name := c.Param("name")
 		namespace := c.Param("namespace")
-		cg := juicefsiov1.CacheGroup{}
-		if err := api.cachedReader.Get(c, types.NamespacedName{
+		key := types.NamespacedName{
 			Namespace: namespace,
 			Name:      name,
-		}, &cg); err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
-			return
 		}
 
 		var body juicefsiov1.CacheGroup
-		if err := c.BindJSON(&body); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if err := validateCg(c, api.mgrClient, cg); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
+		if body.Name != name || body.Namespace != namespace {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "name and namespace cannot be changed"})
 			return
 		}
-		if err := api.mgrClient.Update(c, &body); err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
+		if err := validateCg(c, api.mgrClient, body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(200, cg)
+
+		expectedGeneration := body.Generation
+		reader := api.directReader()
+		cgResource := schema.GroupResource{
+			Group:    juicefsiov1.GroupVersion.Group,
+			Resource: "cachegroups",
+		}
+		var updated juicefsiov1.CacheGroup
+		var nonRetriableErr error
+
+		err := retry.OnError(retry.DefaultRetry, func(err error) bool {
+			return nonRetriableErr == nil && apierrors.IsConflict(err)
+		}, func() error {
+			latest := juicefsiov1.CacheGroup{}
+			if err := reader.Get(c, key, &latest); err != nil {
+				return err
+			}
+			if !latest.DeletionTimestamp.IsZero() {
+				nonRetriableErr = apierrors.NewConflict(cgResource, name, fmt.Errorf("the object is being deleted"))
+				return nonRetriableErr
+			}
+			if expectedGeneration > 0 && latest.Generation != expectedGeneration {
+				nonRetriableErr = apierrors.NewConflict(
+					cgResource,
+					name,
+					fmt.Errorf("the object spec has been modified; please reload and apply your changes to the latest version"),
+				)
+				return nonRetriableErr
+			}
+
+			latest.Spec = body.Spec
+			latest.Labels = body.Labels
+			latest.Annotations = body.Annotations
+
+			if err := api.mgrClient.Update(c, &latest); err != nil {
+				return err
+			}
+			updated = latest
+			return nil
+		})
+		if err != nil {
+			storageError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, updated)
 	}
 }
 
@@ -387,18 +432,20 @@ func filterSortAndPaginateCacheGroupWorkers(workers []corev1.Pod, nameFilter, no
 	return filtered[startIndex:endIndex], total
 }
 
-func ensureNodeSelectorLabels(labels, selector map[string]string) (map[string]string, bool) {
-	if labels == nil {
-		labels = make(map[string]string)
-	}
-	updated := false
+func buildNodeLabelPatch(selector map[string]string, remove bool) ([]byte, error) {
+	labels := make(map[string]any, len(selector))
 	for key, value := range selector {
-		if labels[key] != value {
+		if remove {
+			labels[key] = nil
+		} else {
 			labels[key] = value
-			updated = true
 		}
 	}
-	return labels, updated
+	return json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"labels": labels,
+		},
+	})
 }
 
 func (api *API) addWorker() gin.HandlerFunc {
@@ -410,7 +457,7 @@ func (api *API) addWorker() gin.HandlerFunc {
 			NodeName string `json:"nodeName"`
 		}
 		if err := c.BindJSON(&body); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 
@@ -419,35 +466,26 @@ func (api *API) addWorker() gin.HandlerFunc {
 			Namespace: namespace,
 			Name:      name,
 		}, &cg); err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
+			storageError(c, err)
 			return
 		}
 
-		if cg.Spec.Worker.Template.NodeSelector == nil {
-			c.JSON(400, gin.H{"error": "cache group node selector is not set"})
+		if len(cg.Spec.Worker.Template.NodeSelector) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "cache group node selector is not set"})
 			return
 		}
 
-		node := corev1.Node{}
-		if err := api.cachedReader.Get(c, types.NamespacedName{
-			Name: body.NodeName,
-		}, &node); err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
+		patchData, err := buildNodeLabelPatch(cg.Spec.Worker.Template.NodeSelector, false)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if _, err := api.client.CoreV1().Nodes().Patch(c, body.NodeName, types.MergePatchType, patchData, metav1.PatchOptions{}); err != nil {
+			storageError(c, err)
 			return
 		}
 
-		var shouldUpdate bool
-		node.Labels, shouldUpdate = ensureNodeSelectorLabels(
-			node.Labels, cg.Spec.Worker.Template.NodeSelector,
-		)
-		if shouldUpdate {
-			if _, err := api.client.CoreV1().Nodes().Update(c, &node, metav1.UpdateOptions{}); err != nil {
-				c.JSON(500, gin.H{"error": err.Error()})
-				return
-			}
-		}
-
-		c.JSON(200, gin.H{"message": "succeed"})
+		c.JSON(http.StatusOK, gin.H{"message": "succeed"})
 	}
 }
 
@@ -460,7 +498,7 @@ func (api *API) removeWorker() gin.HandlerFunc {
 			NodeName string `json:"nodeName"`
 		}
 		if err := c.BindJSON(&body); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 
@@ -469,39 +507,26 @@ func (api *API) removeWorker() gin.HandlerFunc {
 			Namespace: namespace,
 			Name:      name,
 		}, &cg); err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
+			storageError(c, err)
 			return
 		}
 
-		if cg.Spec.Worker.Template.NodeSelector == nil {
-			c.JSON(400, gin.H{"error": "cache group node selector is not set"})
+		if len(cg.Spec.Worker.Template.NodeSelector) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "cache group node selector is not set"})
 			return
 		}
 
-		node := corev1.Node{}
-		if err := api.cachedReader.Get(c, types.NamespacedName{
-			Name: body.NodeName,
-		}, &node); err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
+		patchData, err := buildNodeLabelPatch(cg.Spec.Worker.Template.NodeSelector, true)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if _, err := api.client.CoreV1().Nodes().Patch(c, body.NodeName, types.MergePatchType, patchData, metav1.PatchOptions{}); err != nil {
+			storageError(c, err)
 			return
 		}
 
-		shouldUpdate := false
-		for k := range cg.Spec.Worker.Template.NodeSelector {
-			if _, ok := node.Labels[k]; ok {
-				shouldUpdate = true
-				delete(node.Labels, k)
-			}
-		}
-
-		if shouldUpdate {
-			if _, err := api.client.CoreV1().Nodes().Update(c, &node, metav1.UpdateOptions{}); err != nil {
-				c.JSON(500, gin.H{"error": err.Error()})
-				return
-			}
-		}
-
-		c.JSON(200, gin.H{"message": "succeed"})
+		c.JSON(http.StatusOK, gin.H{"message": "succeed"})
 	}
 }
 

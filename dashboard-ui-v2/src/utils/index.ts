@@ -557,6 +557,16 @@ export function getHost(): string {
   return `${protocol}://${host}`
 }
 
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 export async function apiFetch<T = unknown>(
   url: string,
   init?: RequestInit,
@@ -564,7 +574,7 @@ export async function apiFetch<T = unknown>(
   const response = await fetch(`${getHost()}${getBasePath()}${url}`, init)
   if (!response.ok) {
     const errorText = await response.text()
-    throw Object.assign(new Error(errorText), { status: response.status })
+    throw new ApiError(errorText, response.status)
   }
   return parseJSONResponse<T>(response)
 }

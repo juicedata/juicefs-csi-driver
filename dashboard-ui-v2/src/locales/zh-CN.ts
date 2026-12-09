@@ -79,6 +79,9 @@ export default {
   cacheStatusImagePull: '镜像拉取失败',
   cacheStatusOOMKilled: '内存不足终止',
   cacheGroupIdentityImmutable: '不能修改缓存组名称或命名空间',
+  cacheGroupConflictTitle: '缓存组配置已被修改',
+  cacheGroupConflictDescription: '在你编辑期间，该缓存组的 spec 已被其他操作更新。请先重新加载最新版本后再重新应用修改。',
+  cacheGroupReloadLatest: '加载最新版本',
 
   cacheGroupEnvHint: '引用 Secret、ConfigMap 等来源的变量请在 YAML 中编辑。',
   cacheGroupEnvName: '变量名',

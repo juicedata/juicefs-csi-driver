@@ -175,6 +175,9 @@ func run() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	podApi := dashboard.NewAPI(ctx, sysNamespace, mgrClient, config, enableManager)
+	if mgr != nil {
+		podApi.SetAPIReader(mgr.GetAPIReader())
+	}
 	router := gin.Default()
 	router.ContextWithFallback = true
 	if devMode {

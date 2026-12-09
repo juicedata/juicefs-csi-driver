@@ -79,6 +79,9 @@ export default {
   cacheStatusImagePull: 'Image Pull Failed',
   cacheStatusOOMKilled: 'Out of Memory',
   cacheGroupIdentityImmutable: 'The cache group name and namespace cannot be changed',
+  cacheGroupConflictTitle: 'The cache group configuration has changed',
+  cacheGroupConflictDescription: 'Another update modified this cache group spec while you were editing. Reload the latest version before applying your changes.',
+  cacheGroupReloadLatest: 'Reload latest',
 
   cacheGroupEnvHint: 'Edit variables that reference a Secret, ConfigMap or another source in YAML.',
   cacheGroupEnvName: 'Name',
