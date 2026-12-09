@@ -564,7 +564,7 @@ export async function apiFetch<T = unknown>(
   const response = await fetch(`${getHost()}${getBasePath()}${url}`, init)
   if (!response.ok) {
     const errorText = await response.text()
-    throw new Error(errorText)
+    throw Object.assign(new Error(errorText), { status: response.status })
   }
   if (response.status === 204 || response.status === 205) {
     return undefined as T

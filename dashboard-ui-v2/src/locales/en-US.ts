@@ -445,4 +445,7 @@ export default {
   cacheDir: 'Cache Directory',
   configNotFound: 'Config not found, please install it first.',
   smoothUpgradeDisabled: 'Smooth upgrade has been disabled',
+  forceUpgrade: 'Force',
+  forceUpgradeHint:
+    'Create the upgrade job now without waiting for the preview result',
 }
