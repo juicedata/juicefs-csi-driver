@@ -250,8 +250,13 @@ class PV:
         PVs.append(self)
 
     def delete(self):
-        client.CoreV1Api().delete_persistent_volume(name=self.name)
-        PVs.remove(self)
+        try:
+            client.CoreV1Api().delete_persistent_volume(name=self.name)
+        except client.exceptions.ApiException as e:
+            if e.status != 404:
+                raise e
+        if self in PVs:
+            PVs.remove(self)
 
     def get_volume_id(self):
         p = client.CoreV1Api().read_persistent_volume(name=self.name)
