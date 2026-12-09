@@ -85,7 +85,7 @@ func (api *API) SetAPIReader(reader client.Reader) {
 	if reader == nil {
 		return
 	}
-	api.apiReader = &readTimeoutReader{Reader: reader}
+	api.apiReader = reader
 }
 
 func (api *API) directReader() client.Reader {

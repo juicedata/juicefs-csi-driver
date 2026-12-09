@@ -27,30 +27,6 @@ import (
 const resourceReadTimeout = 10 * time.Second
 const resourceReadTimeoutMessage = "Timed out reading Kubernetes resources. Check Dashboard RBAC permissions or API server connectivity."
 
-type readTimeoutReader struct {
-	client.Reader
-}
-
-func (r *readTimeoutReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	ctx, cancel := context.WithTimeout(ctx, resourceReadTimeout)
-	defer cancel()
-	err := r.Reader.Get(ctx, key, obj, opts...)
-	if err != nil && ctx.Err() == context.DeadlineExceeded {
-		return apierrors.NewTimeoutError(resourceReadTimeoutMessage, 0)
-	}
-	return err
-}
-
-func (r *readTimeoutReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	ctx, cancel := context.WithTimeout(ctx, resourceReadTimeout)
-	defer cancel()
-	err := r.Reader.List(ctx, list, opts...)
-	if err != nil && ctx.Err() == context.DeadlineExceeded {
-		return apierrors.NewTimeoutError(resourceReadTimeoutMessage, 0)
-	}
-	return err
-}
-
 type readTimeoutClient struct {
 	client.Client
 }
