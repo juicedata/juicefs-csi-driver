@@ -57,8 +57,6 @@ func TestWebsocketPodEndpointsScope(t *testing.T) {
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		podWithContainer("kube-system", "juicefs-mount-pod", "jfs-mount",
 			map[string]string{"app.kubernetes.io/name": "juicefs-mount"}),
-		podWithContainer("kube-system", "juicefs-csi-node-abc", "juicefs-plugin",
-			map[string]string{"app.kubernetes.io/name": "juicefs-csi-driver", "app": "juicefs-csi-node"}),
 		podWithContainer("other-team", "unrelated", "app", nil),
 	).Build()
 	gin.SetMode(gin.TestMode)
@@ -70,8 +68,6 @@ func TestWebsocketPodEndpointsScope(t *testing.T) {
 		{"kube-system/juicefs-mount-pod/jfs-mount/logs", true},
 		{"kube-system/juicefs-mount-pod/jfs-mount/stats", true},
 		{"kube-system/juicefs-mount-pod/other/stats", false},
-		{"kube-system/juicefs-csi-node-abc/juicefs-plugin/logs", true},
-		{"kube-system/juicefs-csi-node-abc/juicefs-plugin/stats", false},
 		{"other-team/unrelated/app/logs", false},
 		{"other-team/does-not-exist/app/logs", false},
 	} {

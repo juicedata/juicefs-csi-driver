@@ -188,12 +188,11 @@ func (api *API) Handle(group *gin.RouterGroup) {
 	// check the pod before streaming logs or running a command in it
 	wsPodGroup := websocketAPI.Group("/pod/:namespace/:name", api.getPodMiddileware())
 	wsPodGroup.GET("/:container/logs", api.watchPodLogs())
-	// exec-style endpoints only for mount pods, pods managed by juicefs-operator and app pods
-	wsPodGroup.GET("/:container/accesslog", api.requireExecTarget(), api.watchMountPodAccessLog())
-	wsPodGroup.GET("/:container/debug", api.requireExecTarget(), api.debugPod())
-	wsPodGroup.GET("/upgrade", api.requireExecTarget(), api.smoothUpgrade())
-	wsPodGroup.GET("/:container/warmup", api.requireExecTarget(), api.warmupPod())
-	wsPodGroup.GET("/:container/stats", api.requireExecTarget(), api.statsPod())
+	wsPodGroup.GET("/:container/accesslog", api.watchMountPodAccessLog())
+	wsPodGroup.GET("/:container/debug", api.debugPod())
+	wsPodGroup.GET("/upgrade", api.smoothUpgrade())
+	wsPodGroup.GET("/:container/warmup", api.warmupPod())
+	wsPodGroup.GET("/:container/stats", api.statsPod())
 	// the terminal checks the pod itself, see execAllowed
 	websocketAPI.GET("/pod/:namespace/:name/:container/exec", api.execPod())
 }
