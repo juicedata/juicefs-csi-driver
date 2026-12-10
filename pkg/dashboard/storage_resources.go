@@ -180,6 +180,16 @@ type secretSummary struct {
 	Keys     []string          `json:"keys"`
 }
 
+func sanitizeSecretMetadata(meta metav1.ObjectMeta) metav1.ObjectMeta {
+	sanitized := *meta.DeepCopy()
+	delete(sanitized.Annotations, corev1.LastAppliedConfigAnnotation)
+	if len(sanitized.Annotations) == 0 {
+		sanitized.Annotations = nil
+	}
+	sanitized.ManagedFields = nil
+	return sanitized
+}
+
 func (api *API) listSecretNames() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		namespace := c.Query("namespace")
@@ -194,7 +204,7 @@ func (api *API) listSecretNames() gin.HandlerFunc {
 		}
 		names := make([]string, 0)
 		for _, secret := range secrets.Items {
-			if !utils.IsJuiceSecret(&secret) {
+			if utils.IsOpaqueSecret(&secret) && !utils.IsJuiceSecret(&secret) {
 				names = append(names, secret.Name)
 			}
 		}
@@ -220,7 +230,7 @@ func (api *API) listJuiceSecrets() gin.HandlerFunc {
 				keys = append(keys, key)
 			}
 			sort.Strings(keys)
-			result = append(result, secretSummary{Metadata: secret.ObjectMeta, Type: secret.Type, Keys: keys})
+			result = append(result, secretSummary{Metadata: sanitizeSecretMetadata(secret.ObjectMeta), Type: secret.Type, Keys: keys})
 		}
 		c.JSON(http.StatusOK, result)
 	}

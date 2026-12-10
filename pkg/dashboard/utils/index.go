@@ -17,6 +17,7 @@
 package utils
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"sync"
@@ -124,15 +125,22 @@ func (i *TimeOrderedIndexes[T]) Debug() []types.NamespacedName {
 	return names
 }
 
+func IsOpaqueSecret(secret *corev1.Secret) bool {
+	return secret != nil && (secret.Type == "" || secret.Type == corev1.SecretTypeOpaque)
+}
+
 func IsJuiceCustSecret(secret *corev1.Secret) bool {
-	if secret.Data["token"] == nil && secret.Data["metaurl"] == nil {
+	if !IsOpaqueSecret(secret) {
 		return false
 	}
-	return true
+	if len(bytes.TrimSpace(secret.Data["name"])) == 0 {
+		return false
+	}
+	return len(bytes.TrimSpace(secret.Data["token"])) > 0 || len(bytes.TrimSpace(secret.Data["metaurl"])) > 0
 }
 
 func IsJuiceSecret(secret *corev1.Secret) bool {
-	if secret.Labels == nil {
+	if !IsOpaqueSecret(secret) || secret.Labels == nil {
 		return false
 	}
 	_, ok := secret.Labels[common.JuicefsSecretLabelKey]

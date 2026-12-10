@@ -33,6 +33,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -194,15 +195,7 @@ func run() {
 	}
 	podApi.Handle(router.Group("/api/v1"))
 	if staticDir != "" {
-		router.NoRoute(func(c *gin.Context) {
-			if strings.Contains(c.Request.RequestURI, "assets/") {
-				assertPath := strings.Split(c.Request.RequestURI, "assets/")[1]
-				c.File(filepath.Join(staticDir, "assets", assertPath))
-			}
-			if !strings.HasPrefix(c.Request.RequestURI, "/api") {
-				c.File(filepath.Join(staticDir, "index.html"))
-			}
-		})
+		router.NoRoute(staticHandler(staticDir))
 	}
 
 	addr := fmt.Sprintf(":%d", port)
@@ -268,6 +261,11 @@ func newManager(conf *rest.Config) (ctrl.Manager, error) {
 		LeaseDuration:           &leaderElectionLeaseDuration,
 		Cache: cache.Options{
 			Scheme: scheme,
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Secret{}: {
+					Field: fields.OneTermEqualSelector("type", string(corev1.SecretTypeOpaque)),
+				},
+			},
 		},
 	})
 }
