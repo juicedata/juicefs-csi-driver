@@ -185,13 +185,15 @@ func (api *API) Handle(group *gin.RouterGroup) {
 
 	websocketAPI := group.Group("/ws")
 	websocketAPI.GET("/batch/upgrade/jobs/:jobName/logs", api.watchUpgradeJobLog())
-	websocketAPI.GET("/pod/:namespace/:name/:container/logs", api.watchPodLogs())
-	// only for mountpod
-	websocketAPI.GET("/pod/:namespace/:name/:container/accesslog", api.watchMountPodAccessLog())
-	websocketAPI.GET("/pod/:namespace/:name/:container/debug", api.debugPod())
-	websocketAPI.GET("/pod/:namespace/:name/upgrade", api.smoothUpgrade())
-	websocketAPI.GET("/pod/:namespace/:name/:container/warmup", api.warmupPod())
-	websocketAPI.GET("/pod/:namespace/:name/:container/stats", api.statsPod())
+	// check the pod before streaming logs or running a command in it
+	wsPodGroup := websocketAPI.Group("/pod/:namespace/:name", api.getPodMiddileware())
+	wsPodGroup.GET("/:container/logs", api.watchPodLogs())
+	wsPodGroup.GET("/:container/accesslog", api.watchMountPodAccessLog())
+	wsPodGroup.GET("/:container/debug", api.debugPod())
+	wsPodGroup.GET("/upgrade", api.smoothUpgrade())
+	wsPodGroup.GET("/:container/warmup", api.warmupPod())
+	wsPodGroup.GET("/:container/stats", api.statsPod())
+	// the terminal checks the pod itself, see execAllowed
 	websocketAPI.GET("/pod/:namespace/:name/:container/exec", api.execPod())
 }
 
