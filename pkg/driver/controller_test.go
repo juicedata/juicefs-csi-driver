@@ -30,6 +30,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/golang/mock/gomock"
 	. "github.com/smartystreets/goconvey/convey"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/client-go/kubernetes/fake"
@@ -38,6 +39,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs"
 	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mocks"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/dispatch"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
 )
@@ -59,6 +61,36 @@ func TestNewControllerService(t *testing.T) {
 			So(err, ShouldBeNil)
 		})
 	})
+}
+
+func TestCreateVolumeRestoreMountOptions(t *testing.T) {
+	old := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = old })
+	disabled := false
+	config.GlobalConfig = &config.Config{EnableSetQuota: &disabled}
+
+	provider := mocks.NewMockInterface(gomock.NewController(t))
+	driver := controllerService{juicefs: provider, vols: make(map[string]int64)}
+	req := &csi.CreateVolumeRequest{
+		Name:       "restored",
+		Parameters: map[string]string{"mountOptions": "debug"},
+		VolumeCapabilities: []*csi.VolumeCapability{{
+			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{MountFlags: []string{"subdir=/target"}}},
+			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+		}},
+		VolumeContentSource: &csi.VolumeContentSource{Type: &csi.VolumeContentSource_Snapshot{
+			Snapshot: &csi.VolumeContentSource_SnapshotSource{SnapshotId: util.EnsureSnapshotHandle("snap", "source")},
+		}},
+	}
+	provider.EXPECT().RestoreSnapshot(gomock.Any(), "snap", "source", "restored", "restored", gomock.Nil(),
+		map[string]string{"mountOptions": "subdir=/target,debug"}).Return(nil)
+	result, err := driver.CreateVolume(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "debug", result.Volume.VolumeContext["mountOptions"])
+
+	req.VolumeCapabilities[0].GetMount().MountFlags = []string{"debug,subdir=/target"}
+	_, err = driver.CreateVolume(t.Context(), req)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestCreateVolume(t *testing.T) {

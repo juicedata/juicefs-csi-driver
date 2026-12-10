@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 )
 
 var (
@@ -768,10 +769,12 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 			NodeSelector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{"topology.kubernetes.io/zone": "us-west-1"},
 			},
-			Labels: map[string]string{"patch": "matched-node"},
+			Labels:       map[string]string{"patch": "matched-node"},
+			MountOptions: []string{"subdir=/groups/${VOLUME_ID}"},
 		},
 	}
 
+	target := "/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/pv-a/mount"
 	mountPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "mount-pod",
@@ -781,8 +784,10 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 				common.PodJuiceHashLabelKey: "old-hash",
 			},
 			Annotations: map[string]string{
-				common.UniqueId:    "unique-id",
-				common.JuiceFSUUID: "test-fs",
+				common.UniqueId:              "unique-id",
+				common.JuiceFSUUID:           "test-fs",
+				common.JuicefsMountShareMode: "fsShareMount",
+				util.GetReferenceKey(target): target,
 			},
 		},
 		Spec: corev1.PodSpec{
@@ -807,12 +812,13 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 			},
 			&corev1.PersistentVolume{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "unique-id",
+					Name: "pv-a",
 				},
 				Spec: corev1.PersistentVolumeSpec{
 					PersistentVolumeSource: corev1.PersistentVolumeSource{
 						CSI: &corev1.CSIPersistentVolumeSource{
-							VolumeAttributes: map[string]string{},
+							VolumeHandle:     "handle-a",
+							VolumeAttributes: map[string]string{"subPath": "vol-a"},
 						},
 					},
 				},
@@ -827,10 +833,19 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 	}
 
 	setting, err := GenSettingAttrWithMountPod(context.TODO(), client, mountPod)
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Equal(t, "handle-a", setting.VolumeId)
+	assert.Equal(t, "vol-a", setting.SubPath)
 	assert.NotNil(t, setting.Node)
 	assert.Equal(t, "node-a", setting.Node.Name)
 	assert.Equal(t, "matched-node", setting.Attr.Labels["patch"])
+
+	other := strings.Replace(target, "/pv-a/", "/pv-b/", 1)
+	mountPod.Annotations[util.GetReferenceKey(other)] = other
+	err = setting.ReNew(mountPod, nil, setting.PV, nil)
+	assert.ErrorContains(t, err, "references to multiple PVs")
 }
 
 func Test_genCacheDirs(t *testing.T) {
@@ -2272,5 +2287,19 @@ func TestGenHashOfSetting(t *testing.T) {
 				t.Errorf("GenHashOfSetting() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSharedMountHashForVolumeSubdir(t *testing.T) {
+	for _, opt := range []string{"subdir=/groups/${VOLUME_ID}", "subdir=/groups/${SUB_PATH}", "subdir=/groups/shared"} {
+		a := JfsSetting{MountShareMode: "fsShareMount", UniqueId: "fs", VolumeId: "pv-a", SubPath: "vol-a", Options: []string{opt}}
+		b := a
+		b.VolumeId, b.SubPath = "pv-b", "vol-b"
+		first, second := GenHashOfSetting(klog.NewKlogr(), a), GenHashOfSetting(klog.NewKlogr(), b)
+		if opt == "subdir=/groups/shared" {
+			assert.Equal(t, first, second)
+		} else {
+			assert.NotEqual(t, first, second)
+		}
 	}
 }

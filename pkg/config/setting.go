@@ -678,19 +678,7 @@ func GenPodAttrWithCfg(setting *JfsSetting, volCtx map[string]string, replaceTem
 // 2. pvc annotations
 // 3. global config
 func GenSettingAttrWithMountPod(ctx context.Context, client *k8sclient.K8sClient, mountPod *corev1.Pod) (*JfsSetting, error) {
-	pvName := mountPod.Annotations[common.UniqueId]
-
-	// in `STORAGE_CLASS_SHARE_MOUNT` mode, the uniqueId is the storageClass name
-	// parse mountpod ref annotation to get the real pv name
-	// maybe has multiple pv, we need to get the first one
-	if StorageClassShareMount || FSShareMount {
-		for _, target := range mountPod.Annotations {
-			if v := GetPVNameFromTarget(target); v != "" {
-				pvName = v
-				break
-			}
-		}
-	}
+	pvName := MountPodPVName(mountPod)
 	var (
 		pv         *corev1.PersistentVolume
 		pvc        *corev1.PersistentVolumeClaim
@@ -736,7 +724,6 @@ func GenSettingAttrWithMountPod(ctx context.Context, client *k8sclient.K8sClient
 	if err = setting.ReNew(mountPod, pvc, pv, custSecret); err != nil {
 		return nil, err
 	}
-	setting.MountShareMode = resolveMountShareMode(mountPod)
 	return setting, nil
 }
 
@@ -982,6 +969,7 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 		s.Attr.Annotations = make(map[string]string)
 	}
 	if mountPath == "" {
+		s.MountShareMode = resolveMountShareMode(mountPod)
 		var err error
 		mountPath, _, err = util.GetMountPathOfPod(*mountPod)
 		if err != nil {
@@ -990,6 +978,17 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 	}
 	// apply config without replace template to calculate hash
 	applyConfigPatch(s, false)
+	if s.volumeScopedMount() {
+		if pv == nil || pv.Spec.CSI == nil {
+			return fmt.Errorf("cannot resolve shared mount subdir without its CSI volume")
+		}
+		for _, ref := range mountPod.Annotations {
+			if name := GetPVNameFromTarget(ref); name != "" && name != pv.Name {
+				return fmt.Errorf("cannot renew volume-specific subdir on a Mount Pod with references to multiple PVs")
+			}
+		}
+		s.VolumeId, s.SubPath = pv.Spec.CSI.VolumeHandle, pv.Spec.CSI.VolumeAttributes["subPath"]
+	}
 	s.ClientConfPath = DefaultClientConfPath
 	if err := GenCacheDirs(s, nil); err != nil {
 		return err
@@ -1435,6 +1434,17 @@ func IsCEMountPod(pod *corev1.Pod) bool {
 	return false
 }
 
+func MountPodPVName(pod *corev1.Pod) string {
+	if resolveMountShareMode(pod) != "" {
+		for _, target := range pod.Annotations {
+			if name := GetPVNameFromTarget(target); name != "" {
+				return name
+			}
+		}
+	}
+	return pod.Annotations[common.UniqueId]
+}
+
 func GetPVNameFromTarget(target string) string {
 	pair := strings.Split(target, "volumes/kubernetes.io~csi")
 	if len(pair) != 2 {
@@ -1449,11 +1459,27 @@ func GetPVNameFromTarget(target string) string {
 	return pvName[:index]
 }
 
+func (s *JfsSetting) volumeScopedMount() bool {
+	if s.MountShareMode == "" {
+		return false
+	}
+	for _, option := range s.Options {
+		for part := range strings.SplitSeq(option, ",") {
+			if v, ok := SubdirOption(part); ok && (strings.Contains(v, "${VOLUME_ID}") || strings.Contains(v, "${SUB_PATH}")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func GenHashOfSetting(log klog.Logger, setting JfsSetting) string {
 	// target path should not affect hash val
 	setting.TargetPath = ""
-	setting.VolumeId = ""
-	setting.SubPath = ""
+	if !setting.volumeScopedMount() {
+		setting.VolumeId = ""
+		setting.SubPath = ""
+	}
 	setting.InitConfig = ""
 	// in Publish, setting hash is calculated before mountPath is set correctly. Set it as the same as Publish
 	setting.MountPath = filepath.Join(PodMountBase, setting.UniqueId)
