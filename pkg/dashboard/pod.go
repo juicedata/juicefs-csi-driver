@@ -136,7 +136,7 @@ func (api *API) getPodMiddileware() gin.HandlerFunc {
 	}
 }
 
-// requireExecTarget limits exec-style endpoints to mount pods, cache group workers and app pods.
+// requireExecTarget limits exec-style endpoints to mount pods, pods managed by juicefs-operator and app pods.
 func (api *API) requireExecTarget() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		pod, ok := podFromContext(c)
@@ -144,7 +144,7 @@ func (api *API) requireExecTarget() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if utils.IsMountPod(pod) || utils.IsCacheGroupWorker(pod) ||
+		if utils.IsMountPod(pod) || pod.Labels["app.kubernetes.io/managed-by"] == "juicefs-operator" ||
 			utils.IsAppPod(pod) || utils.IsAppPodShouldList(c, api.mgrClient, pod) {
 			return
 		}
