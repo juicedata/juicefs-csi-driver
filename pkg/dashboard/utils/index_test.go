@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -160,5 +161,131 @@ func TestIndexAddNoDuplicateWhenStaleEntryRemoved(t *testing.T) {
 		{Namespace: "default", Name: "pod1"},
 	}) {
 		t.Errorf("expected index to be [pod1], got %v", i.Debug())
+	}
+}
+
+func TestIsJuiceCustSecret(t *testing.T) {
+	tests := []struct {
+		name   string
+		secret *corev1.Secret
+		want   bool
+	}{
+		{
+			name:   "nil secret",
+			secret: nil,
+			want:   false,
+		},
+		{
+			name: "opaque enterprise secret",
+			secret: &corev1.Secret{
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{"name": []byte("myfs"), "token": []byte("tok")},
+			},
+			want: true,
+		},
+		{
+			name: "opaque community secret",
+			secret: &corev1.Secret{
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{"name": []byte("myfs"), "metaurl": []byte("redis://127.0.0.1:6379/1")},
+			},
+			want: true,
+		},
+		{
+			name: "empty type create payload",
+			secret: &corev1.Secret{
+				Data: map[string][]byte{"name": []byte("myfs"), "token": []byte("tok")},
+			},
+			want: true,
+		},
+		{
+			name: "service account token secret",
+			secret: &corev1.Secret{
+				Type: corev1.SecretTypeServiceAccountToken,
+				Data: map[string][]byte{"token": []byte("jwt"), "ca.crt": []byte("ca"), "namespace": []byte("kube-system")},
+			},
+			want: false,
+		},
+		{
+			name: "service account token secret with name key",
+			secret: &corev1.Secret{
+				Type: corev1.SecretTypeServiceAccountToken,
+				Data: map[string][]byte{"name": []byte("sa"), "token": []byte("jwt")},
+			},
+			want: false,
+		},
+		{
+			name: "non-opaque custom secret type",
+			secret: &corev1.Secret{
+				Type: corev1.SecretType("helm.sh/release.v1"),
+				Data: map[string][]byte{"name": []byte("rel"), "token": []byte("tok")},
+			},
+			want: false,
+		},
+		{
+			name: "opaque secret with only token",
+			secret: &corev1.Secret{
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{"token": []byte("api-token")},
+			},
+			want: false,
+		},
+		{
+			name: "opaque secret with whitespace name",
+			secret: &corev1.Secret{
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{"name": []byte("  "), "token": []byte("tok")},
+			},
+			want: false,
+		},
+		{
+			name: "opaque secret with empty token",
+			secret: &corev1.Secret{
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{"name": []byte("myfs"), "token": []byte("")},
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsJuiceCustSecret(tt.secret); got != tt.want {
+				t.Errorf("IsJuiceCustSecret() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsJuiceSecret(t *testing.T) {
+	tests := []struct {
+		name   string
+		secret *corev1.Secret
+		want   bool
+	}{
+		{
+			name: "opaque csi managed secret",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{common.JuicefsSecretLabelKey: "true"}},
+				Type:       corev1.SecretTypeOpaque,
+			},
+			want: true,
+		},
+		{
+			name: "service account token with juicefs label",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{common.JuicefsSecretLabelKey: "true"}},
+				Type:       corev1.SecretTypeServiceAccountToken,
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsJuiceSecret(tt.secret); got != tt.want {
+				t.Errorf("IsJuiceSecret() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
