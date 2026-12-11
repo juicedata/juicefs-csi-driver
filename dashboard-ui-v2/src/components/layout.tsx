@@ -16,6 +16,7 @@
 
 import { ReactNode, useEffect, useState } from 'react'
 import {
+  DashboardOutlined,
   GithubOutlined,
   QuestionCircleOutlined,
   ToolOutlined,
@@ -43,6 +44,15 @@ import { useVersion } from '@/hooks/use-version'
 const { Header, Sider, Content } = AntdLayout
 
 const menuItems = (secretManagementEnabled: boolean): MenuProps['items'] => [
+  {
+    key: '/overview',
+    label: (
+      <Link to="/overview">
+        <FormattedMessage id="overview" />
+      </Link>
+    ),
+    icon: <DashboardOutlined />,
+  },
   {
     key: 'resources',
     label: <FormattedMessage id="resources" />,
@@ -216,7 +226,7 @@ export default function Layout(props: { children: ReactNode }) {
                 mode="inline"
                 selectedKeys={[
                   location.pathname == '/'
-                    ? '/pods'
+                    ? '/overview'
                     : `/${location.pathname.split('/')[1]}`,
                 ]}
                 defaultOpenKeys={['resources', 'tools']}

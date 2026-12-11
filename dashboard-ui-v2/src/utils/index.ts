@@ -533,6 +533,7 @@ export function getBasePath() {
   if (
     ![
       '',
+      'overview',
       'pods',
       'syspods',
       'pvcs',

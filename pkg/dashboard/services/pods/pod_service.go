@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -546,4 +547,32 @@ func findSidecarContainer(pod *corev1.Pod, name string) (*corev1.Container, erro
 		}
 	}
 	return nil, fmt.Errorf("container %s not found", name)
+}
+
+// ListAllAppPods lists app pods by the labels the CSI driver sets (mount pod
+// mode) or the webhook sets (sidecar mode). Pods that only mount a JuiceFS PVC
+// are not found this way; listing every pod in the cluster from the API
+// server to find them would be too expensive without the manager cache.
+func (s *podService) ListAllAppPods(ctx context.Context) ([]corev1.Pod, error) {
+	seen := map[types.NamespacedName]bool{}
+	var pods []corev1.Pod
+	for _, key := range []string{common.UniqueId, common.InjectSidecarDone} {
+		req, err := labels.NewRequirement(key, selection.Exists, nil)
+		if err != nil {
+			return nil, err
+		}
+		list := corev1.PodList{}
+		if err := s.client.List(ctx, &list, &client.ListOptions{LabelSelector: labels.NewSelector().Add(*req)}); err != nil {
+			return nil, err
+		}
+		for _, pod := range list.Items {
+			name := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+			if seen[name] || utils.IsSysPod(&pod) {
+				continue
+			}
+			seen[name] = true
+			pods = append(pods, pod)
+		}
+	}
+	return pods, nil
 }

@@ -429,3 +429,26 @@ func (s *CachePodService) ListSidecarUpgradeTargets(ctx context.Context, namespa
 func (s *CachePodService) ListSidecarUpgradeDiffs(ctx context.Context, namespace string) (map[string]config.SidecarUpgradeDiff, error) {
 	return s.podService.ListSidecarUpgradeDiffs(ctx, namespace)
 }
+
+// ListAllAppPods walks the app pod index maintained by the reconciler, so the
+// cost is proportional to the number of JuiceFS app pods rather than to all
+// pods in the cluster. It applies the same filter as ListAppPods.
+func (s *CachePodService) ListAllAppPods(ctx context.Context) ([]corev1.Pod, error) {
+	// cancel stops the iterator goroutine, which holds the index read lock
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pods := make([]corev1.Pod, 0, s.appIndexes.Length())
+	for name := range s.appIndexes.Iterate(ctx, false) {
+		var pod corev1.Pod
+		if err := s.client.Get(ctx, name, &pod); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		if utils.IsAppPod(&pod) || utils.IsAppPodShouldList(ctx, s.client, &pod) {
+			pods = append(pods, pod)
+		}
+	}
+	return pods, ctx.Err()
+}
