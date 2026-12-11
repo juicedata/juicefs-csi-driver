@@ -15,7 +15,6 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { ProCard } from '@ant-design/pro-components'
 import {
   AutoComplete,
   Button,
@@ -23,6 +22,7 @@ import {
   Input,
   InputNumber,
   List,
+  message,
   Modal,
   Select,
   Space,
@@ -43,13 +43,10 @@ import { usePVCsBasicInfo, usePVCsWithUniqueId } from '@/hooks/pv-api.ts'
 import { useNodes } from '@/hooks/use-api.ts'
 import { PodDiffConfig, PVCBasicInfo } from '@/types/k8s.ts'
 
-const BatchUpgradeModal: React.FC<{
-  modalOpen: boolean
+const BatchUpgradeModalBody: React.FC<{
   onOk: () => void
   onCancel: () => void
-}> = (props) => {
-  const { modalOpen, onOk, onCancel } = props
-
+}> = ({ onOk, onCancel }) => {
   const [selectedPVCName, setSelectedPVCName] = useState('')
   const [debouncedPVCName] = useDebounceValue(selectedPVCName, 400)
   const { data: selectedPVC } = usePVCsWithUniqueId(debouncedPVCName)
@@ -61,57 +58,22 @@ const BatchUpgradeModal: React.FC<{
   const [sidecarNamespace, setSidecarNamespace] = useState('')
   const [selectedNode, setSelectedNode] = useState('')
   const { data: nodes, isValidating: nodesLoading } = useNodes()
-  const [allNodes, setAllNodes] = useState([``])
+  const [allNodes, setAllNodes] = useState<string[]>([])
   const { data: sidecarTargets, isLoading: sidecarTargetsLoading } =
     useSidecarUpgradeTargets(sidecarNamespace)
 
   const [worker, setWorker] = useState(1)
   const [ignoreError, setIgnoreError] = useState(false)
   const [force, setForce] = useState(false)
-  const [newJobName, setNewJobName] = useState(genNewJobName())
+  const [newJobName, setNewJobName] = useState(() => genNewJobName())
   const [diffPods, setDiffPods] = useState<PodDiffConfig[]>([])
   const [sidecarPage, setSidecarPage] = useState({
     current: 1,
     pageSize: 10,
   })
 
-  const [, actions] = useCreateUpgradeJob()
+  const [createState, actions] = useCreateUpgradeJob()
   const navigate = useNavigate()
-
-  const resetState = () => {
-    setWorker(1)
-    setIgnoreError(false)
-    setForce(false)
-    setSelectedNode('')
-    setSelectedPVCName('')
-    setSidecarNamespace('')
-    setTargetKind('mountPod')
-    setSidecarPage({ current: 1, pageSize: 10 })
-  }
-
-  const handleStartClick = () => {
-    const request: CreateUpgradeJobRequest = {
-      jobName: targetKind === 'sidecar' ? undefined : newJobName,
-      targetKind,
-      upgradeMethod: targetKind === 'sidecar' ? 'binary' : 'recreate',
-      namespace: targetKind === 'sidecar' ? sidecarNamespace : undefined,
-      nodeName: targetKind === 'sidecar' ? '' : selectedNode,
-      uniqueId: targetKind === 'sidecar' ? '' : uniqueId,
-      worker,
-      ignoreError,
-    }
-    resetState()
-    actions
-      .execute(request)
-      .then((response) => {
-        onOk()
-        navigate(`/jobs/${response.jobName}`)
-      })
-  }
-  const handleCancel = () => {
-    resetState()
-    onCancel()
-  }
 
   const nodeOptions = allNodes.map((item) => ({ value: item }))
 
@@ -126,6 +88,30 @@ const BatchUpgradeModal: React.FC<{
     selectedPVCName !== '' &&
     selectedPVCName === debouncedPVCName &&
     selectedPVC === null
+
+  const handleStartClick = () => {
+    const request: CreateUpgradeJobRequest = {
+      jobName: targetKind === 'sidecar' ? undefined : newJobName.trim(),
+      targetKind,
+      upgradeMethod: targetKind === 'sidecar' ? 'binary' : 'recreate',
+      namespace: targetKind === 'sidecar' ? sidecarNamespace.trim() : undefined,
+      nodeName: targetKind === 'sidecar' ? '' : selectedNode,
+      uniqueId: targetKind === 'sidecar' ? '' : uniqueId,
+      worker,
+      ignoreError,
+    }
+    actions
+      .execute(request)
+      .then((response) => {
+        onOk()
+        navigate(`/jobs/${response.jobName}`)
+      })
+      .catch((error: unknown) => {
+        const errMsg =
+          error instanceof Error ? error.message : String(error || 'Failed')
+        void message.error(errMsg)
+      })
+  }
 
   useEffect(() => {
     if (targetKind === 'sidecar') {
@@ -142,200 +128,218 @@ const BatchUpgradeModal: React.FC<{
   useEffect(() => {
     setAllNodes([
       'All Nodes',
-      ...(nodes?.map((node) => node.metadata?.name || '') || []),
+      ...(nodes?.map((node) => node.metadata?.name || '').filter(Boolean) || []),
     ])
   }, [nodes])
 
   const pvcResolved = selectedPVCName.trim() === '' || uniqueId !== ''
   const canStart =
     targetKind === 'sidecar'
-      ? sidecarNamespace.trim() !== '' && ((sidecarTargets?.total || 0) > 0 || force)
+      ? sidecarNamespace.trim() !== '' &&
+        ((sidecarTargets?.total || 0) > 0 || force)
       : pvcResolved && (diffPods.length > 0 || force)
 
   return (
-    <>
-      <Modal
-        title={<FormattedMessage id="createUpgradeJob" />}
-        onOk={handleStartClick}
-        onCancel={handleCancel}
-        className="batch-upgrade-modal"
-        open={modalOpen}
-        footer={() => (
-          <Space>
-            <Checkbox checked={force} onChange={(e) => setForce(e.target.checked)}>
-              <Tooltip title={<FormattedMessage id="forceUpgradeHint" />}>
-                <FormattedMessage id="forceUpgrade" />
-              </Tooltip>
-            </Checkbox>
-            <Button
-              disabled={!canStart}
-              type="primary"
-              key="start"
-              onClick={handleStartClick}
-            >
-              <FormattedMessage id="start" />
-            </Button>
-          </Space>
-        )}
-      >
-        <ProCard>
-          <Space size="large" style={{ width: '100%' }}>
-            <Select
-              value={targetKind}
-              style={{ width: 180 }}
-              options={[
-                { value: 'mountPod', label: <FormattedMessage id="mountPod" /> },
-                { value: 'sidecar', label: <FormattedMessage id="sidecar" /> },
-              ]}
-              onChange={(value) => setTargetKind(value)}
-            />
-            {targetKind === 'sidecar' ? (
-              <>
-                <Input
-                  addonBefore={<FormattedMessage id="namespace" />}
-                  value={sidecarNamespace}
-                  placeholder="default"
-                  onChange={(e) => setSidecarNamespace(e.target.value)}
-                  style={{ width: 280 }}
-                />
-                <InputNumber
-                  key="parallel num"
-                  style={{ width: '180px' }}
-                  min={1}
-                  max={50}
-                  value={worker}
-                  addonBefore={<FormattedMessage id="parallelNum" />}
-                  onChange={(v) => {
-                    setWorker(v || 1)
-                  }}
-                />
-                <Checkbox
-                  key="ignore error sidecar"
-                  checked={ignoreError}
-                  onChange={(e) => setIgnoreError(e.target.checked)}
-                >
-                  <FormattedMessage id="ignoreError" />
-                </Checkbox>
-              </>
-            ) : (
-              <>
-                <Input
-                  addonBefore={<FormattedMessage id="jobName" />}
-                  defaultValue={newJobName}
-                  onChange={(v) => {
-                    setNewJobName(v.target.value)
-                  }}
-                />
-                <Tooltip
-                  title={
-                    pvcNotFound ? <FormattedMessage id="pvcNotFound" /> : undefined
-                  }
-                >
-                  <AutoComplete
-                    key="select pvc"
-                    style={{ width: 200 }}
-                    value={selectedPVCName}
-                    status={pvcNotFound ? 'error' : undefined}
-                    options={getAllPVCs(pvcs?.pvcs || [])}
-                    filterOption={(inputValue, option) =>
-                      option!.value
-                        .toUpperCase()
-                        .indexOf(inputValue.toUpperCase()) !== -1
-                    }
-                    suffixIcon={pvcsLoading ? <Spin size="small" /> : null}
-                    placeholder={<FormattedMessage id="selectPVC" />}
-                    onChange={(value) => setSelectedPVCName(value || '')}
-                  />
-                </Tooltip>
+    <Modal
+      title={<FormattedMessage id="createUpgradeJob" />}
+      onOk={handleStartClick}
+      onCancel={onCancel}
+      width="min(1040px, 92vw)"
+      className="upgrade-job-modal"
+      open={true}
+      footer={() => (
+        <Space>
+          <Checkbox
+            checked={force}
+            onChange={(e) => setForce(e.target.checked)}
+          >
+            <Tooltip title={<FormattedMessage id="forceUpgradeHint" />}>
+              <FormattedMessage id="forceUpgrade" />
+            </Tooltip>
+          </Checkbox>
+          <Button
+            disabled={!canStart}
+            loading={createState.status === 'loading'}
+            type="primary"
+            key="start"
+            onClick={handleStartClick}
+          >
+            <FormattedMessage id="start" />
+          </Button>
+        </Space>
+      )}
+    >
+      <div className="upgrade-job-modal-controls">
+        <Space size="middle" wrap style={{ width: '100%' }}>
+          <Select
+            value={targetKind}
+            style={{ width: 140 }}
+            options={[
+              { value: 'mountPod', label: <FormattedMessage id="mountPod" /> },
+              { value: 'sidecar', label: <FormattedMessage id="sidecar" /> },
+            ]}
+            onChange={(value) => setTargetKind(value)}
+          />
+          {targetKind === 'sidecar' ? (
+            <>
+              <Input
+                addonBefore={<FormattedMessage id="namespace" />}
+                value={sidecarNamespace}
+                placeholder="default"
+                allowClear
+                onChange={(e) => setSidecarNamespace(e.target.value)}
+                style={{ width: 260 }}
+              />
+              <InputNumber
+                key="parallel num"
+                style={{ width: 160 }}
+                min={1}
+                max={50}
+                value={worker}
+                addonBefore={<FormattedMessage id="parallelNum" />}
+                onChange={(v) => {
+                  setWorker(v || 1)
+                }}
+              />
+              <Checkbox
+                key="ignore error sidecar"
+                checked={ignoreError}
+                onChange={(e) => setIgnoreError(e.target.checked)}
+              >
+                <FormattedMessage id="ignoreError" />
+              </Checkbox>
+            </>
+          ) : (
+            <>
+              <Input
+                addonBefore={<FormattedMessage id="jobName" />}
+                value={newJobName}
+                style={{ width: 260 }}
+                onChange={(e) => setNewJobName(e.target.value)}
+              />
+              <Tooltip
+                title={
+                  pvcNotFound ? <FormattedMessage id="pvcNotFound" /> : undefined
+                }
+              >
                 <AutoComplete
-                  key="select node"
-                  style={{ width: 200 }}
-                  value={selectedNode}
-                  options={nodeOptions}
+                  key="select pvc"
+                  allowClear
+                  style={{ width: 210 }}
+                  value={selectedPVCName}
+                  status={pvcNotFound ? 'error' : undefined}
+                  options={getAllPVCs(pvcs?.pvcs || [])}
                   filterOption={(inputValue, option) =>
-                    (String(option?.value || ''))
+                    option!.value
                       .toUpperCase()
                       .indexOf(inputValue.toUpperCase()) !== -1
                   }
-                  suffixIcon={nodesLoading ? <Spin size="small" /> : null}
-                  placeholder="All Nodes"
-                  onChange={(value) => setSelectedNode(value || '')}
+                  suffixIcon={pvcsLoading ? <Spin size="small" /> : null}
+                  placeholder={<FormattedMessage id="selectPVC" />}
+                  onChange={(value) => setSelectedPVCName(value || '')}
                 />
-                <Checkbox
-                  key="ignore error"
-                  checked={ignoreError}
-                  onChange={(e) => setIgnoreError(e.target.checked)}
-                >
-                  <FormattedMessage id="ignoreError" />
-                </Checkbox>
-                <InputNumber
-                  key="parallel num"
-                  style={{ width: '180px' }}
-                  min={1}
-                  max={50}
-                  value={worker}
-                  addonBefore={<FormattedMessage id="parallelNum" />}
-                  onChange={(v) => {
-                    setWorker(v || 1)
-                  }}
-                ></InputNumber>
-              </>
-            )}
-          </Space>
+              </Tooltip>
+              <AutoComplete
+                key="select node"
+                allowClear
+                style={{ width: 190 }}
+                value={selectedNode}
+                options={nodeOptions}
+                filterOption={(inputValue, option) =>
+                  String(option?.value || '')
+                    .toUpperCase()
+                    .indexOf(inputValue.toUpperCase()) !== -1
+                }
+                suffixIcon={nodesLoading ? <Spin size="small" /> : null}
+                placeholder="All Nodes"
+                onChange={(value) => setSelectedNode(value || '')}
+              />
+              <InputNumber
+                key="parallel num"
+                style={{ width: 160 }}
+                min={1}
+                max={50}
+                value={worker}
+                addonBefore={<FormattedMessage id="parallelNum" />}
+                onChange={(v) => {
+                  setWorker(v || 1)
+                }}
+              />
+              <Checkbox
+                key="ignore error"
+                checked={ignoreError}
+                onChange={(e) => setIgnoreError(e.target.checked)}
+              >
+                <FormattedMessage id="ignoreError" />
+              </Checkbox>
+            </>
+          )}
+        </Space>
+      </div>
 
-          {targetKind === 'mountPod' ? (
-            <PodToUpgradeTable
-              nodeName={selectedNode}
-              uniqueId={uniqueId}
-              setDiffPods={setDiffPods}
+      {targetKind === 'mountPod' ? (
+        <PodToUpgradeTable
+          nodeName={selectedNode}
+          uniqueId={uniqueId}
+          setDiffPods={setDiffPods}
+          enabled={true}
+        />
+      ) : (
+        <div style={{ marginTop: 16 }}>
+          {sidecarNamespace.trim() === '' ? (
+            <FormattedMessage id="sidecarUpgradeHint" />
+          ) : sidecarTargetsLoading ? (
+            <div>Loading...</div>
+          ) : (sidecarTargets?.total || 0) > 0 ? (
+            <List
+              size="small"
+              bordered
+              dataSource={sidecarTargets?.targets || []}
+              pagination={
+                (sidecarTargets?.total || 0) > sidecarPage.pageSize
+                  ? {
+                      current: sidecarPage.current,
+                      pageSize: sidecarPage.pageSize,
+                      total: sidecarTargets?.total || 0,
+                      onChange: (page, pageSize) =>
+                        setSidecarPage({
+                          current: page,
+                          pageSize,
+                        }),
+                      showSizeChanger: true,
+                    }
+                  : false
+              }
+              renderItem={(item) => (
+                <List.Item>
+                  <List.Item.Meta
+                    title={`${item.namespace}/${item.name}${
+                      item.containerName ? `:${item.containerName}` : ''
+                    }`}
+                  />
+                </List.Item>
+              )}
             />
           ) : (
-            <div style={{ marginTop: 16 }}>
-              {sidecarNamespace.trim() === '' ? (
-                <FormattedMessage id="sidecarUpgradeHint" />
-              ) : sidecarTargetsLoading ? (
-                <div>Loading...</div>
-              ) : (sidecarTargets?.total || 0) > 0 ? (
-                <List
-                  size="small"
-                  bordered
-                  dataSource={sidecarTargets?.targets || []}
-                  pagination={
-                    (sidecarTargets?.total || 0) > sidecarPage.pageSize
-                      ? {
-                          current: sidecarPage.current,
-                          pageSize: sidecarPage.pageSize,
-                          total: sidecarTargets?.total || 0,
-                          onChange: (page, pageSize) =>
-                            setSidecarPage({
-                              current: page,
-                              pageSize,
-                            }),
-                          showSizeChanger: true,
-                        }
-                      : false
-                  }
-                  renderItem={(item) => (
-                    <List.Item>
-                      <List.Item.Meta
-                        title={`${item.namespace}/${item.name}${
-                          item.containerName ? `:${item.containerName}` : ''
-                        }`}
-                      />
-                    </List.Item>
-                  )}
-                />
-              ) : (
-                <div>
-                  <FormattedMessage id="noRecords" />
-                </div>
-              )}
+            <div>
+              <FormattedMessage id="noRecords" />
             </div>
           )}
-        </ProCard>
-      </Modal>
-    </>
+        </div>
+      )}
+    </Modal>
   )
+}
+
+const BatchUpgradeModal: React.FC<{
+  modalOpen: boolean
+  onOk: () => void
+  onCancel: () => void
+}> = ({ modalOpen, onOk, onCancel }) => {
+  if (!modalOpen) {
+    return null
+  }
+  return <BatchUpgradeModalBody onOk={onOk} onCancel={onCancel} />
 }
 
 export default BatchUpgradeModal

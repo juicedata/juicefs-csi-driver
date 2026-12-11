@@ -195,7 +195,7 @@ export type UpgradeJob = {
 
 export type UpgradeJobWithDiff = UpgradeJob & {
   total: number
-  diffs: [PodDiffConfig]
+  diffs: PodDiffConfig[]
 }
 
 export type Setting = {
