@@ -14,14 +14,19 @@
  * limitations under the License.
  */
 
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ProForm, ProFormList, ProFormText } from '@ant-design/pro-components'
-import { Alert, AutoComplete, Col, Row, Segmented } from 'antd'
+import { Alert, AutoComplete, Col, Row, Segmented, Tag } from 'antd'
 import { FormattedMessage, useIntl } from 'react-intl'
 
+import { HiddenValue } from '@/components/config/global-settings.tsx'
 import { usePVCsBasicInfo, useSCsBasic } from '@/hooks/pv-api.ts'
 import { mountPodPatch, pvcSelector } from '@/types/config.ts'
-import { getPVCSelectorMode, SelectorMode } from '@/utils/patch-analysis.ts'
+import {
+  formatMatchExpressions,
+  getPVCSelectorMode,
+  SelectorMode,
+} from '@/utils/patch-analysis.ts'
 
 const PVCSelectorForm: React.FC<{
   patch?: mountPodPatch
@@ -33,9 +38,11 @@ const PVCSelectorForm: React.FC<{
 
   const derivedMode = getPVCSelectorMode(patch?.pvcSelector)
   const [mode, setMode] = useState<SelectorMode>(derivedMode)
+  const prevDerivedModeRef = useRef<SelectorMode>(derivedMode)
 
   useEffect(() => {
-    if (derivedMode !== 'all') {
+    if (prevDerivedModeRef.current !== derivedMode) {
+      prevDerivedModeRef.current = derivedMode
       setMode(derivedMode)
     }
   }, [derivedMode])
@@ -86,24 +93,28 @@ const PVCSelectorForm: React.FC<{
           matchName: undefined,
           matchStorageClassName: undefined,
           matchLabels: [],
+          matchExpressions: undefined,
         })
         break
       case 'sc':
         onUpdateSelector({
           matchName: undefined,
           matchLabels: [],
+          matchExpressions: undefined,
         })
         break
       case 'pvc':
         onUpdateSelector({
           matchStorageClassName: undefined,
           matchLabels: [],
+          matchExpressions: undefined,
         })
         break
       case 'labels':
         onUpdateSelector({
           matchName: undefined,
           matchStorageClassName: undefined,
+          matchExpressions: undefined,
         })
         break
       case 'combined':
@@ -145,6 +156,13 @@ const PVCSelectorForm: React.FC<{
 
   return (
     <section className="config-subsection">
+      <ProForm.Item
+        name={['pvcSelector', 'matchExpressions']}
+        hidden
+        noStyle
+      >
+        <HiddenValue />
+      </ProForm.Item>
       <div className="config-selector-header">
         <div className="config-subsection-title" style={{ marginBottom: 0 }}>
           <FormattedMessage id="selector" />
@@ -231,6 +249,19 @@ const PVCSelectorForm: React.FC<{
               </div>
             </Col>
           )}
+          {mode === 'combined' &&
+            Boolean(patch?.pvcSelector?.matchExpressions?.length) && (
+              <Col span={24}>
+                <div style={{ marginBottom: 12 }}>
+                  <Tag style={{ marginInlineEnd: 0 }}>
+                    matchExpressions:{' '}
+                    {formatMatchExpressions(
+                      patch?.pvcSelector?.matchExpressions,
+                    )}
+                  </Tag>
+                </div>
+              </Col>
+            )}
         </Row>
       )}
     </section>

@@ -71,6 +71,7 @@ export const GlobalSettingsForm: React.FC = () => (
                   item.optional ? (
                     <ProForm.Item name={item.key} noStyle>
                       <Radio.Group
+                        aria-label={item.key}
                         optionType="button"
                         buttonStyle="solid"
                         size="small"
@@ -92,7 +93,7 @@ export const GlobalSettingsForm: React.FC = () => (
                       valuePropName="checked"
                       noStyle
                     >
-                      <Switch size="small" />
+                      <Switch size="small" aria-label={item.key} />
                     </ProForm.Item>
                   )
                 }

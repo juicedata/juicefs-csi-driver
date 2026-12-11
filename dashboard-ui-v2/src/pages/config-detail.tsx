@@ -37,6 +37,25 @@ import {
   validDnsPolicies,
 } from '@/utils/k8s-validation.ts'
 
+function normalizeYamlForCompare(raw?: string): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = YAML.parse(trimmed)
+    if (parsed === null || parsed === undefined) return ''
+    if (
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Object.keys(parsed as Record<string, unknown>).length === 0
+    ) {
+      return ''
+    }
+    return YAML.stringify(parsed)
+  } catch {
+    return trimmed
+  }
+}
+
 function validateConfigData(config: OriginConfig): string | null {
   for (let i = 0; i < (config.mountPodPatch?.length ?? 0); i++) {
     const patch = config.mountPodPatch![i]
@@ -250,12 +269,13 @@ const ConfigDetail = () => {
               key="update docs"
               type="primary"
               disabled={
-                YAML.stringify(configData) ==
-                YAML.stringify(data?.data?.['config.yaml'] || '')
+                normalizeYamlForCompare(configData) ===
+                normalizeYamlForCompare(data?.data?.['config.yaml'])
               }
               onClick={() => {
                 try {
-                  const parsed = YAML.parse(configData) as OriginConfig
+                  const parsed = (YAML.parse(configData || '') ||
+                    {}) as OriginConfig
                   YAML.stringify(parsed)
                   const validationError = validateConfigData(parsed)
                   if (validationError) {

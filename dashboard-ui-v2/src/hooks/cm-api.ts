@@ -95,6 +95,7 @@ export type MatchedPatchInfo = {
 export type FieldSource = {
   field: string
   patchIndex: number
+  contributors?: number[]
   overridden?: number[]
   mode: 'replace' | 'merge' | 'append'
 }

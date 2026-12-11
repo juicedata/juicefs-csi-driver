@@ -20,9 +20,12 @@ import { Divider, Tag } from 'antd'
 import { FormattedMessage } from 'react-intl'
 
 import PVCWithSelector from '@/components/config/pvc-with-selector.tsx'
-import { KeyValue, mountPodPatch } from '@/types/config.ts'
+import { KeyValue, mountPodPatch, TriState } from '@/types/config.ts'
 import { MountPatchCacheDir, PVCWithPod } from '@/types/k8s.ts'
-import { getPatchNodeSelector } from '@/utils/patch-analysis.ts'
+import {
+  formatMatchExpressions,
+  getPatchNodeSelector,
+} from '@/utils/patch-analysis.ts'
 
 const describeEnv = (env: NonNullable<mountPodPatch['env']>[number]) => {
   if (env.valueFrom?.configMapKeyRef) {
@@ -35,6 +38,9 @@ const describeEnv = (env: NonNullable<mountPodPatch['env']>[number]) => {
   }
   if (env.valueFrom?.fieldRef) {
     return env.valueFrom.fieldRef.fieldPath ?? ''
+  }
+  if (env.valueFrom?.resourceFieldRef) {
+    return env.valueFrom.resourceFieldRef.resource ?? ''
   }
   return env.value ?? ''
 }
@@ -57,9 +63,10 @@ const describeCacheDir = (cacheDir: MountPatchCacheDir) => {
   }
 }
 
-const BoolTag: React.FC<{ value?: boolean }> = ({ value }) => {
-  if (value === undefined) return <>-</>
-  return value ? (
+const BoolTag: React.FC<{ value?: TriState | boolean }> = ({ value }) => {
+  if (value === undefined || value === 'default') return <>-</>
+  const isOn = value === true || value === 'on'
+  return isOn ? (
     <Tag color="success" style={{ marginInlineEnd: 0 }}>
       <FormattedMessage id="enabled" />
     </Tag>
@@ -117,6 +124,21 @@ const MountPodPatchDetail: React.FC<{
                 key: 'scName',
                 dataIndex: ['matchStorageClassName'],
               },
+              ...(patch.pvcSelector?.matchExpressions?.length
+                ? [
+                    {
+                      title: 'matchExpressions',
+                      key: 'matchExpressions',
+                      render: () => (
+                        <span className="inlinecode">
+                          {formatMatchExpressions(
+                            patch.pvcSelector?.matchExpressions,
+                          )}
+                        </span>
+                      ),
+                    },
+                  ]
+                : []),
               ...(nodeSelector
                 ? [
                     {

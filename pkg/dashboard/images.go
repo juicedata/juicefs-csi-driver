@@ -112,6 +112,11 @@ func (c *imageTagCache) set(key string, tags []MountImageTag) {
 }
 
 func (c *imageTagCache) fetch(ctx context.Context, edition, query string, limit int) ([]MountImageTag, error) {
+	if limit <= 0 {
+		limit = defaultImageTagLimit
+	} else if limit > maxImageTagLimit {
+		limit = maxImageTagLimit
+	}
 	cacheKey := fmt.Sprintf("%s|%s|%d", edition, strings.ToLower(query), limit)
 	if cached, ok := c.get(cacheKey); ok {
 		return cached, nil
@@ -174,7 +179,14 @@ func (c *imageTagCache) fetch(ctx context.Context, edition, query string, limit 
 		return nil, err
 	}
 
-	tags := make([]MountImageTag, 0, min(len(payload.Results), limit))
+	capHint := len(payload.Results)
+	if capHint > limit {
+		capHint = limit
+	}
+	if capHint > maxImageTagLimit {
+		capHint = maxImageTagLimit
+	}
+	tags := make([]MountImageTag, 0, capHint)
 	for _, r := range payload.Results {
 		if r.Name == "" {
 			continue

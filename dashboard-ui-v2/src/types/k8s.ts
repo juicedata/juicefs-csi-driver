@@ -181,6 +181,9 @@ export type MountPatchCacheDir = {
   name?: string
   sizeLimit?: Quantity
   medium?: string
+  storageClassName?: string
+  storage?: Quantity
+  accessModes?: string[]
 }
 
 export type UpgradeJob = {

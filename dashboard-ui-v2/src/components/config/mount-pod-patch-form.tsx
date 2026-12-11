@@ -22,7 +22,7 @@ import {
   ProFormSelect,
   ProFormText,
 } from '@ant-design/pro-components'
-import { Col, Divider, InputNumber, Row, Select, Switch } from 'antd'
+import { AutoComplete, Col, Divider, InputNumber, Radio, Row, Select, Tag } from 'antd'
 import { FormattedMessage } from 'react-intl'
 
 import { HiddenValue } from '@/components/config/global-settings.tsx'
@@ -120,18 +120,52 @@ const MountPodPatchForm: React.FC<{
             </ProForm.Item>
           </Col>
 
-          <Col xs={24} md={12}>
+          <Col xs={24}>
             <div className="config-inline-switches">
               <div className="config-inline-switch-item">
                 <span className="config-inline-switch-label">hostNetwork</span>
-                <ProForm.Item name={'hostNetwork'} valuePropName="checked" noStyle>
-                  <Switch size="small" />
+                <ProForm.Item
+                  name={'hostNetwork'}
+                  initialValue="default"
+                  noStyle
+                >
+                  <Radio.Group
+                    aria-label="hostNetwork"
+                    optionType="button"
+                    buttonStyle="solid"
+                    size="small"
+                  >
+                    <Radio.Button value="default">
+                      <FormattedMessage id="default" />
+                    </Radio.Button>
+                    <Radio.Button value="on">
+                      <FormattedMessage id="enabled" />
+                    </Radio.Button>
+                    <Radio.Button value="off">
+                      <FormattedMessage id="disabled" />
+                    </Radio.Button>
+                  </Radio.Group>
                 </ProForm.Item>
               </div>
               <div className="config-inline-switch-item">
                 <span className="config-inline-switch-label">hostPID</span>
-                <ProForm.Item name={'hostPID'} valuePropName="checked" noStyle>
-                  <Switch size="small" />
+                <ProForm.Item name={'hostPID'} initialValue="default" noStyle>
+                  <Radio.Group
+                    aria-label="hostPID"
+                    optionType="button"
+                    buttonStyle="solid"
+                    size="small"
+                  >
+                    <Radio.Button value="default">
+                      <FormattedMessage id="default" />
+                    </Radio.Button>
+                    <Radio.Button value="on">
+                      <FormattedMessage id="enabled" />
+                    </Radio.Button>
+                    <Radio.Button value="off">
+                      <FormattedMessage id="disabled" />
+                    </Radio.Button>
+                  </Radio.Group>
                 </ProForm.Item>
               </div>
             </div>
@@ -329,20 +363,50 @@ const MountPodPatchForm: React.FC<{
                         case 'EmptyDir':
                           return (
                             <>
-                              <ProFormSelect
-                                name="medium"
-                                valueEnum={{
-                                  Memory: 'Memory',
-                                  HugePages: 'HugePages',
-                                  HugePagesPrefix: 'HugePages-',
-                                }}
-                                placeholder="Medium"
-                                fieldProps={{ style: { width: 130 } }}
-                              />
+                              <ProForm.Item name="medium">
+                                <AutoComplete
+                                  allowClear
+                                  placeholder="Medium"
+                                  style={{ width: 150 }}
+                                  options={[
+                                    { label: 'Memory', value: 'Memory' },
+                                    { label: 'HugePages', value: 'HugePages' },
+                                    {
+                                      label: 'HugePages-2Mi',
+                                      value: 'HugePages-2Mi',
+                                    },
+                                    {
+                                      label: 'HugePages-1Gi',
+                                      value: 'HugePages-1Gi',
+                                    },
+                                  ]}
+                                />
+                              </ProForm.Item>
                               <ProFormText
                                 name="sizeLimit"
                                 placeholder="Size Limit"
                               />
+                            </>
+                          )
+                        case 'Ephemeral':
+                          return (
+                            <>
+                              <ProForm.Item
+                                name="storageClassName"
+                                hidden
+                                noStyle
+                              >
+                                <HiddenValue />
+                              </ProForm.Item>
+                              <ProForm.Item name="storage" hidden noStyle>
+                                <HiddenValue />
+                              </ProForm.Item>
+                              <ProForm.Item name="accessModes" hidden noStyle>
+                                <HiddenValue />
+                              </ProForm.Item>
+                              <Tag style={{ marginInlineEnd: 0 }}>
+                                Ephemeral (YAML)
+                              </Tag>
                             </>
                           )
                       }
@@ -431,6 +495,17 @@ const MountPodPatchForm: React.FC<{
                                   },
                                 ]}
                               />
+                              <ProForm.Item
+                                name={[
+                                  'valueFrom',
+                                  'configMapKeyRef',
+                                  'optional',
+                                ]}
+                                hidden
+                                noStyle
+                              >
+                                <HiddenValue />
+                              </ProForm.Item>
                             </>
                           )
                         case 'secretKeyRef':
@@ -458,21 +533,48 @@ const MountPodPatchForm: React.FC<{
                                   },
                                 ]}
                               />
+                              <ProForm.Item
+                                name={['valueFrom', 'secretKeyRef', 'optional']}
+                                hidden
+                                noStyle
+                              >
+                                <HiddenValue />
+                              </ProForm.Item>
                             </>
                           )
                         case 'fieldRef':
                           return (
-                            <ProFormText
-                              name={['valueFrom', 'fieldRef', 'fieldPath']}
-                              placeholder="Field Path (e.g., metadata.name)"
-                              required
-                              rules={[
-                                {
-                                  required: true,
-                                  message: 'Field path is required!',
-                                },
-                              ]}
-                            />
+                            <>
+                              <ProFormText
+                                name={['valueFrom', 'fieldRef', 'fieldPath']}
+                                placeholder="Field Path (e.g., metadata.name)"
+                                required
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: 'Field path is required!',
+                                  },
+                                ]}
+                              />
+                              <ProForm.Item
+                                name={['valueFrom', 'fieldRef', 'apiVersion']}
+                                hidden
+                                noStyle
+                              >
+                                <HiddenValue />
+                              </ProForm.Item>
+                            </>
+                          )
+                        case 'unsupported':
+                          return (
+                            <>
+                              <ProForm.Item name="valueFrom" hidden noStyle>
+                                <HiddenValue />
+                              </ProForm.Item>
+                              <Tag style={{ marginInlineEnd: 0 }}>
+                                valueFrom (YAML)
+                              </Tag>
+                            </>
                           )
                         default:
                           return (
