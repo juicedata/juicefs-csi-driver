@@ -51,6 +51,8 @@ export const getPodStatusBadge = (finalStatus: string) => {
     case 'Running':
       return 'green'
     case 'Succeed':
+    case 'Succeeded':
+    case 'Completed':
       return 'blue'
     case 'Failed':
     case 'Error':
@@ -160,6 +162,9 @@ export const failedReasonOfPV = (pv: PersistentVolume) => {
 export const failedReasonOfAppPod = (pod: Pod) => {
   if (pod.metadata?.deletionTimestamp) {
     return failedReasonOfTerminatingAppPod(pod)
+  }
+  if (pod.status?.phase === 'Succeeded') {
+    return ''
   }
   return failedReasonOfRunningAppPod(pod)
 }
@@ -322,6 +327,9 @@ export const containerErrMsg = (pod: Pod) => {
 export const failedReasonOfMountPod = (pod: Pod) => {
   if (pod.metadata?.deletionTimestamp) {
     return failedReasonOfTerminatingMountPod(pod)
+  }
+  if (pod.status?.phase === 'Succeeded') {
+    return ''
   }
   return failedReasonOfRunningMountPod(pod)
 }

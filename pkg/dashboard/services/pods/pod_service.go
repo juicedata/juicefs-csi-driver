@@ -189,39 +189,108 @@ func (s *podService) ListSysPods(c *gin.Context) (*ListSysPodResult, error) {
 		return result, nil
 	}
 
-	labelSelector := metav1.LabelSelector{
-		MatchExpressions: []metav1.LabelSelectorRequirement{
-			{
+	typeFilter := c.Query("type")
+	namespaceFilter := c.Query("namespace")
+	listNamespace := s.sysNamespace
+	if namespaceFilter != "" {
+		listNamespace = namespaceFilter
+	} else if typeFilter == "operator" {
+		// operator and operator-managed pods may run outside sysNamespace
+		listNamespace = ""
+	}
+
+	var selectors []metav1.LabelSelector
+	switch typeFilter {
+	case "mount":
+		selectors = []metav1.LabelSelector{{
+			MatchExpressions: []metav1.LabelSelectorRequirement{{
 				Key:      common.PodTypeKey,
 				Operator: metav1.LabelSelectorOpIn,
-				Values:   []string{common.PodTypeValue, "juicefs-cache-group-worker", "juicefs-csi-driver"},
+				Values:   []string{common.PodTypeValue},
+			}},
+		}}
+	case "csi":
+		selectors = []metav1.LabelSelector{{
+			MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key:      common.PodTypeKey,
+				Operator: metav1.LabelSelectorOpIn,
+				Values:   []string{"juicefs-csi-driver"},
+			}},
+		}}
+	case "operator":
+		selectors = []metav1.LabelSelector{
+			{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key:      common.PodTypeKey,
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   []string{"juicefs-operator", "juicefs-cache-group-operator", "juicefs-cache-group-worker"},
+				}},
 			},
-		},
+			{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key:      "app.kubernetes.io/managed-by",
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   []string{"juicefs-operator", "juicefs-cache-group-operator"},
+				}},
+			},
+		}
+	default:
+		selectors = []metav1.LabelSelector{
+			{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key:      common.PodTypeKey,
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   []string{common.PodTypeValue, "juicefs-cache-group-worker", "juicefs-csi-driver", "juicefs-operator", "juicefs-cache-group-operator"},
+				}},
+			},
+			{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key:      "app.kubernetes.io/managed-by",
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   []string{"juicefs-operator", "juicefs-cache-group-operator"},
+				}},
+			},
+		}
 	}
 
-	selector, err := metav1.LabelSelectorAsSelector(&labelSelector)
-	if err != nil {
-		c.String(500, "convert label selector error %v", err)
-		return nil, err
-	}
-
-	podLists := corev1.PodList{}
-	if err := s.client.List(c, &podLists, &client.ListOptions{
-		LabelSelector: selector,
-		Namespace:     s.sysNamespace,
-		Limit:         pageSize,
-		Continue:      continueToken,
-	}); err != nil {
-		c.String(500, "list sys pods error %v", err)
-		return nil, err
-	}
-	pods := make([]PodExtra, 0, len(podLists.Items))
-	for _, pod := range podLists.Items {
-		pods = append(pods, PodExtra{Pod: &pod})
+	seen := map[types.NamespacedName]bool{}
+	pods := make([]PodExtra, 0)
+	nextContinue := ""
+	for i, ls := range selectors {
+		selector, err := metav1.LabelSelectorAsSelector(&ls)
+		if err != nil {
+			c.String(500, "convert label selector error %v", err)
+			return nil, err
+		}
+		opts := &client.ListOptions{
+			LabelSelector: selector,
+			Namespace:     listNamespace,
+			Limit:         pageSize,
+		}
+		if i == 0 {
+			opts.Continue = continueToken
+		}
+		podLists := corev1.PodList{}
+		if err := s.client.List(c, &podLists, opts); err != nil {
+			c.String(500, "list sys pods error %v", err)
+			return nil, err
+		}
+		if i == 0 {
+			nextContinue = podLists.Continue
+		}
+		for idx := range podLists.Items {
+			pod := podLists.Items[idx]
+			key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			pods = append(pods, PodExtra{Pod: &pod})
+		}
 	}
 	result := &ListSysPodResult{
 		Pods:     pods,
-		Continue: podLists.Continue,
+		Continue: nextContinue,
 	}
 	return result, nil
 }

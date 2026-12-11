@@ -60,7 +60,7 @@ type ImageCount struct {
 }
 
 type ComponentStatus struct {
-	// controller / node / dashboard / operator
+	// controller / node / dashboard / operator / mountpod
 	Name      string       `json:"name"`
 	Namespace string       `json:"namespace,omitempty"`
 	Installed bool         `json:"installed"`
@@ -247,17 +247,18 @@ func (b *overviewBuilder) collectComponents(ctx context.Context) map[string]bool
 	csiNodeNames := map[string]bool{}
 	type comp struct {
 		name     string
+		appName  string
 		ns       string
 		selector labels.Selector
 		marker   string
 	}
 	sel := func(k, v string) labels.Selector { return labels.SelectorFromSet(labels.Set{k: v}) }
 	comps := []comp{
-		{"controller", b.api.sysNamespace, sel("app", "juicefs-csi-controller"), "juicefs-csi-driver"},
-		{"node", b.api.sysNamespace, sel("app", common.CSINodeLabelValue), "juicefs-csi-driver"},
-		{"dashboard", b.api.sysNamespace, sel("app", "juicefs-csi-dashboard"), "juicefs-csi-dashboard"},
+		{"controller", "juicefs-csi-controller", b.api.sysNamespace, sel("app", "juicefs-csi-controller"), "juicefs-csi-driver"},
+		{"node", common.CSINodeLabelValue, b.api.sysNamespace, sel("app", common.CSINodeLabelValue), "juicefs-csi-driver"},
+		{"dashboard", "juicefs-csi-dashboard", b.api.sysNamespace, sel("app", "juicefs-csi-dashboard"), "juicefs-csi-dashboard"},
 		// the operator can live in any namespace
-		{"operator", "", sel(common.PodTypeKey, "juicefs-operator"), "juicefs-operator"},
+		{"operator", "juicefs-operator", "", sel(common.PodTypeKey, "juicefs-operator"), "juicefs-operator"},
 	}
 	for _, cp := range comps {
 		pods := corev1.PodList{}
@@ -294,15 +295,15 @@ func (b *overviewBuilder) collectComponents(ctx context.Context) map[string]bool
 		status.Installed = status.Total > 0
 		if !status.Installed && (cp.name == "controller" || cp.name == "node") {
 			b.addIssue(OverviewIssue{
-				Level: IssueCritical, Kind: "Component", Namespace: cp.ns, Name: cp.name,
+				Level: IssueCritical, Kind: "Component", Namespace: cp.ns, Name: cp.appName,
 				Reason:  "ComponentMissing",
-				Message: fmt.Sprintf("no CSI %s pods found in namespace %q; if CSI is installed elsewhere, set SYS_NAMESPACE on the dashboard", cp.name, cp.ns),
+				Message: fmt.Sprintf("no %s pods found in namespace %q; if CSI is installed elsewhere, set SYS_NAMESPACE on the dashboard", cp.appName, cp.ns),
 			})
 		}
 		status.Images = sortImageCounts(images)
 		if len(status.Images) > 1 {
 			b.addIssue(OverviewIssue{
-				Level: IssueWarning, Kind: "Component", Namespace: status.Namespace, Name: cp.name,
+				Level: IssueWarning, Kind: "Component", Namespace: status.Namespace, Name: cp.appName,
 				Reason:  "VersionSkew",
 				Message: fmt.Sprintf("%d different images are running", len(status.Images)),
 			})
@@ -322,9 +323,22 @@ func (b *overviewBuilder) collectMountPods(ctx context.Context) map[string]int {
 		return byNode
 	}
 	s := &b.result.MountPods
+	images := map[string]int{}
+	mountNS := ""
+	multiNS := false
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		s.Total++
+		if pod.Namespace != "" {
+			if mountNS == "" {
+				mountNS = pod.Namespace
+			} else if mountNS != pod.Namespace {
+				multiNS = true
+			}
+		}
+		if img := mainImage(pod, ""); img != "" {
+			images[img]++
+		}
 		if pod.Spec.NodeName != "" {
 			byNode[pod.Spec.NodeName]++
 		}
@@ -364,6 +378,17 @@ func (b *overviewBuilder) collectMountPods(ctx context.Context) map[string]int {
 		}
 	}
 	s.Nodes = len(byNode)
+	if multiNS {
+		mountNS = ""
+	}
+	b.result.Components = append(b.result.Components, ComponentStatus{
+		Name:      "mountpod",
+		Namespace: mountNS,
+		Installed: s.Total > 0,
+		Total:     s.Total,
+		Ready:     s.Running,
+		Images:    sortImageCounts(images),
+	})
 	return byNode
 }
 

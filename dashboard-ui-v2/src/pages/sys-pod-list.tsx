@@ -15,10 +15,11 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { AlertTwoTone } from '@ant-design/icons'
+import { AlertTwoTone, ReloadOutlined } from '@ant-design/icons'
 import { PageContainer, ProColumns, ProTable } from '@ant-design/pro-components'
 import {
   Button,
+  Segmented,
   Tooltip,
   type TablePaginationConfig,
   type TableProps,
@@ -26,7 +27,7 @@ import {
 import { SortOrder } from 'antd/es/table/interface'
 import { Badge } from 'antd/lib'
 import { FormattedMessage } from 'react-intl'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 import { useSysAppPods } from '@/hooks/use-api'
 import { Pod } from '@/types/k8s'
@@ -130,6 +131,9 @@ const getSortBy = (sortKey: unknown) => {
 }
 
 const SysPodList: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const typeFilter = searchParams.get('type') || undefined
+
   const [pagination, setPagination] = useState<TablePaginationConfig>({
     current: 1,
     pageSize: 20,
@@ -161,10 +165,11 @@ const SysPodList: React.FC = () => {
     setSorter({ [sortBy]: currentSorter.order })
   }
 
-  const { data, isLoading } = useSysAppPods({
+  const { data, isLoading, isValidating, mutate } = useSysAppPods({
     current: pagination.current,
     pageSize: pagination.pageSize,
     sort: sorter,
+    type: typeFilter,
     ...filter,
   })
 
@@ -184,10 +189,36 @@ const SysPodList: React.FC = () => {
       }}
     >
       <ProTable<Pod>
-        headerTitle={<FormattedMessage id="sysPodTableName" />}
+        headerTitle={
+          <Segmented
+            value={typeFilter || ''}
+            options={[
+              { label: <FormattedMessage id="sysPodTypeAll" />, value: '' },
+              { label: 'Mount Pod', value: 'mount' },
+              { label: <FormattedMessage id="sysPodTypeCsi" />, value: 'csi' },
+              { label: 'Operator', value: 'operator' },
+            ]}
+            onChange={(val) => {
+              const nextType = String(val) || undefined
+              setPagination((prev) => ({ ...prev, current: 1 }))
+              setFilter((prev) => ({ ...prev, continue: undefined }))
+              if (nextType) {
+                setSearchParams({ type: nextType }, { replace: true })
+              } else {
+                setSearchParams({}, { replace: true })
+              }
+            }}
+          />
+        }
         columns={columns}
-        loading={isLoading}
+        loading={isLoading || isValidating}
         dataSource={data?.pods}
+        options={{
+          reload: () => {
+            void mutate()
+          },
+          reloadIcon: <ReloadOutlined spin={isValidating} />,
+        }}
         pagination={data?.total ? pagination : false}
         onChange={handleTableChange}
         rowKey={(row) => row.metadata!.uid!}

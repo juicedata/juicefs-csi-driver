@@ -224,11 +224,12 @@ func (s *CachePodService) ListSysPods(c *gin.Context) (*ListSysPodResult, error)
 	nameFilter := c.Query("name")
 	namespaceFilter := c.Query("namespace")
 	nodeFilter := c.Query("node")
+	typeFilter := c.Query("type")
 	required := func(pod *corev1.Pod) bool {
 		return (nameFilter == "" || strings.Contains(pod.Name, nameFilter)) &&
 			(namespaceFilter == "" || strings.Contains(pod.Namespace, namespaceFilter)) &&
-			(nodeFilter == "" || strings.Contains(pod.Spec.NodeName, nodeFilter))
-
+			(nodeFilter == "" || strings.Contains(pod.Spec.NodeName, nodeFilter)) &&
+			(typeFilter == "" || utils.SysPodType(pod) == typeFilter)
 	}
 	pods := make([]*corev1.Pod, 0, s.sysIndexes.Length())
 	for name := range s.sysIndexes.Iterate(c, descend) {
@@ -271,20 +272,23 @@ func (s *CachePodService) ListSysPods(c *gin.Context) (*ListSysPodResult, error)
 		endIndex = uint64(len(pods))
 	}
 	for i := startIndex; i < endIndex; i++ {
-		var node corev1.Node
-		err := s.client.Get(c, types.NamespacedName{Name: pods[i].Spec.NodeName}, &node)
-		if err != nil {
-			podLog.Error(err, "get node error", "node", pods[i].Spec.NodeName)
-			continue
-		}
+		var nodePtr *corev1.Node
 		var csiNode *corev1.Pod
-		csiNode, err = s.getCSINode(c, pods[i].Spec.NodeName)
-		if err != nil {
-			podLog.Error(err, "get csi node error", "node", pods[i].Spec.NodeName)
+		if pods[i].Spec.NodeName != "" {
+			var node corev1.Node
+			if err := s.client.Get(c, types.NamespacedName{Name: pods[i].Spec.NodeName}, &node); err != nil {
+				podLog.Error(err, "get node error", "node", pods[i].Spec.NodeName)
+			} else {
+				nodePtr = &node
+			}
+			csiNode, err = s.getCSINode(c, pods[i].Spec.NodeName)
+			if err != nil {
+				podLog.Error(err, "get csi node error", "node", pods[i].Spec.NodeName)
+			}
 		}
 		result.Pods = append(result.Pods, PodExtra{
 			Pod:     pods[i],
-			Node:    &node,
+			Node:    nodePtr,
 			CsiNode: csiNode,
 		})
 	}

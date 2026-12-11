@@ -39,7 +39,6 @@ import {
 import { FormattedMessage, useIntl } from 'react-intl'
 import { Link, useNavigate } from 'react-router-dom'
 
-import { useConfigDiff } from '@/hooks/cm-api'
 import {
   ComponentStatus,
   ImageCount,
@@ -245,12 +244,13 @@ const componentLabel: Record<ComponentStatus['name'], string> = {
   node: 'CSI Node',
   dashboard: 'Dashboard',
   operator: 'JuiceFS Operator',
+  mountpod: 'Mount Pod',
 }
 
 const Overview: React.FC = () => {
   const intl = useIntl()
+  const { token } = theme.useToken()
   const { data, isLoading, mutate, isValidating } = useOverview()
-  const { data: diff } = useConfigDiff('', '')
   const csiRelease = useLatestRelease(releaseRepos.csi)
   const operatorRelease = useLatestRelease(releaseRepos.operator)
   const docs = docsBase(intl.locale)
@@ -271,11 +271,15 @@ const Overview: React.FC = () => {
   const csiNode = comps['node']
   const mp = data.mountPods
   const mpAbnormal = mp.pending + mp.notReady + mp.failed
-  const pendingDiff = diff?.pods?.length ?? 0
 
   const componentRows = data.components.map((c) => ({
     ...c,
-    release: c.name === 'operator' ? operatorRelease : csiRelease,
+    release:
+      c.name === 'mountpod'
+        ? undefined
+        : c.name === 'operator'
+          ? operatorRelease
+          : csiRelease,
   }))
 
   return (
@@ -328,23 +332,6 @@ const Overview: React.FC = () => {
             type="success"
             showIcon
             message={<FormattedMessage id="healthOk" />}
-          />
-        )}
-        {pendingDiff > 0 && (
-          <Alert
-            type="info"
-            showIcon
-            message={
-              <FormattedMessage
-                id="pendingConfigDiff"
-                values={{ count: pendingDiff }}
-              />
-            }
-            action={
-              <Link to="/config">
-                <FormattedMessage id="viewConfig" />
-              </Link>
-            }
           />
         )}
         {!!data.errors?.length && (
@@ -421,7 +408,7 @@ const Overview: React.FC = () => {
             title={<FormattedMessage id="mountPods" />}
             value={mp.running}
             suffix={`/ ${mp.total}`}
-            to="/syspods"
+            to="/syspods?type=mount"
             state={mpAbnormal > 0 ? 'critical' : undefined}
             footer={
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -440,7 +427,7 @@ const Overview: React.FC = () => {
             title="CSI Node"
             value={csiNode?.ready ?? 0}
             suffix={`/ ${csiNode?.total ?? 0}`}
-            to="/syspods"
+            to="/syspods?type=csi"
             state={
               !csiNode?.total || csiNode.ready < csiNode.total
                 ? 'critical'
@@ -556,7 +543,17 @@ const Overview: React.FC = () => {
                         defaultMessage: reason,
                       })}
                     >
-                      <code>{reason}</code>
+                      <span
+                        style={{
+                          borderBottom: `1px dashed ${token.colorBorder}`,
+                          cursor: 'help',
+                        }}
+                      >
+                        {intl.formatMessage({
+                          id: `issueReason_${reason}`,
+                          defaultMessage: reason,
+                        })}
+                      </span>
                     </Tooltip>
                   ),
                 },
@@ -576,7 +573,7 @@ const Overview: React.FC = () => {
           title={<FormattedMessage id="componentVersions" />}
           extra={
             <a
-              href={`${docs}/administration/upgrade-csi-driver`}
+              href={`${docs}/upgrade-csi-driver`}
               target="_blank"
               rel="noreferrer"
             >
@@ -627,7 +624,8 @@ const Overview: React.FC = () => {
                         <Tooltip key={img.image} title={img.image}>
                           <Tag style={{ fontFamily: 'monospace' }}>
                             {img.version}
-                            {r.images.length > 1 && ` ×${img.count}`}
+                            {(r.images.length > 1 || r.name === 'mountpod') &&
+                              ` ×${img.count}`}
                           </Tag>
                         </Tooltip>
                       ))}
@@ -639,12 +637,15 @@ const Overview: React.FC = () => {
               {
                 title: <FormattedMessage id="latestVersion" />,
                 key: 'latest',
-                render: (_, r) => (
-                  <ReleaseLink
-                    release={r.release.data}
-                    loading={r.release.isLoading}
-                  />
-                ),
+                render: (_, r) =>
+                  r.release ? (
+                    <ReleaseLink
+                      release={r.release.data}
+                      loading={r.release.isLoading}
+                    />
+                  ) : (
+                    <Text type="secondary">-</Text>
+                  ),
               },
             ]}
           />

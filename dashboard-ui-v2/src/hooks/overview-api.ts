@@ -21,7 +21,12 @@ import { VersionInfo } from '@/hooks/use-version.ts'
 // Mirrors pkg/dashboard/overview.go
 export type ImageCount = { image: string; version: string; count: number }
 
-export type ComponentName = 'controller' | 'node' | 'dashboard' | 'operator'
+export type ComponentName =
+  | 'controller'
+  | 'node'
+  | 'dashboard'
+  | 'operator'
+  | 'mountpod'
 
 export type ComponentStatus = {
   name: ComponentName

@@ -15,6 +15,7 @@
  */
 
 import React, { useEffect, useState } from 'react'
+import { ReloadOutlined } from '@ant-design/icons'
 import { PageContainer, ProColumns, ProTable } from '@ant-design/pro-components'
 import type { TablePaginationConfig, TableProps } from 'antd'
 import { SortOrder } from 'antd/es/table/interface'
@@ -83,7 +84,7 @@ const ScList: React.FC<unknown> = () => {
     time: 'ascend',
   })
 
-  const { data, isLoading, mutate } = useSCs({
+  const { data, isLoading, isValidating, mutate } = useSCs({
     current: pagination.current,
     pageSize: pagination.pageSize,
     name: nameFilter,
@@ -117,8 +118,14 @@ const ScList: React.FC<unknown> = () => {
         toolbar={{ actions: [<StorageResourceActions key="create" kind="storageclass" onSaved={async () => { await mutate() }} />] }}
         headerTitle={<FormattedMessage id="scTableName" />}
         rowKey={(record) => record.metadata?.uid || ''}
-        loading={isLoading}
+        loading={isLoading || isValidating}
         dataSource={data?.scs}
+        options={{
+          reload: () => {
+            void mutate()
+          },
+          reloadIcon: <ReloadOutlined spin={isValidating} />,
+        }}
         columns={columns}
         onChange={handleTableChange}
         search={{
