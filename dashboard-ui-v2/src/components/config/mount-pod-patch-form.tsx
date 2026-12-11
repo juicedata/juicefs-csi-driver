@@ -16,435 +16,478 @@
 
 import React from 'react'
 import {
-  ProCard,
-  ProDescriptions,
   ProForm,
-  ProFormCheckbox,
   ProFormDependency,
   ProFormList,
   ProFormSelect,
   ProFormText,
 } from '@ant-design/pro-components'
-import { Input, InputNumber } from 'antd'
+import { Col, Divider, InputNumber, Row, Select, Switch } from 'antd'
 import { FormattedMessage } from 'react-intl'
 
+import { HiddenValue } from '@/components/config/global-settings.tsx'
+import MountImageInput from '@/components/config/mount-image-input.tsx'
 import PVCSelectorForm from '@/components/config/pvc-selector-form.tsx'
-import { mountPodPatch } from '@/types/config.ts'
+import { mountPodPatch, pvcSelector } from '@/types/config.ts'
 import {
   validateCPUQuantity,
   validateEnvVarName,
   validateK8sKey,
   validateLabelValue,
   validateMemoryQuantity,
+  validDnsPolicies,
 } from '@/utils/k8s-validation.ts'
 
 const MountPodPatchForm: React.FC<{
   patch?: mountPodPatch
+  onUpdateSelector?: (patch: Partial<pvcSelector>) => void
 }> = (props) => {
-  const { patch } = props
+  const { patch, onUpdateSelector } = props
 
   return (
-    <ProForm.Item>
-      <PVCSelectorForm patch={patch} />
+    <div className="config-patch-form">
+      <ProForm.Item name="_origin" hidden noStyle>
+        <HiddenValue />
+      </ProForm.Item>
 
-      <ProCard title={<FormattedMessage id="basicPatch" />}>
-        <ProDescriptions
-          column={2}
-          dataSource={patch}
-          columns={[
-            {
-              title: <FormattedMessage id="ceImage" />,
-              key: 'ceMountImage',
-              render: () => {
-                return (
-                  <ProForm.Item
-                    name={'ceMountImage'}
-                    className={'patch-form-string-item'}
-                  >
-                    <Input />
-                  </ProForm.Item>
-                )
-              },
-            },
-            {
-              title: <FormattedMessage id="eeImage" />,
-              key: 'eeMountImage',
-              render: () => {
-                return (
-                  <ProForm.Item
-                    name={'eeMountImage'}
-                    className="patch-form-string-item"
-                  >
-                    <Input />
-                  </ProForm.Item>
-                )
-              },
-            },
-            {
-              title: <FormattedMessage id="labels" />,
-              key: 'labels',
-              render: () => {
-                return (
-                  <ProFormList
-                    name={'labels'}
-                    creatorButtonProps={{
-                      position: 'bottom',
-                      creatorButtonText: 'New',
-                    }}
-                  >
-                    <ProForm.Group>
-                      <ProFormText
-                        name={['key']}
-                        placeholder="Key"
-                        rules={[{ validator: validateK8sKey }]}
-                      />
-                      <ProFormText
-                        name={['value']}
-                        placeholder="Value"
-                        rules={[{ validator: validateLabelValue }]}
-                      />
-                    </ProForm.Group>
-                  </ProFormList>
-                )
-              },
-            },
-            {
-              title: <FormattedMessage id="annotations" />,
-              key: 'annotations',
-              render: () => {
-                return (
-                  <ProFormList
-                    name={'annotations'}
-                    creatorButtonProps={{
-                      position: 'bottom',
-                      creatorButtonText: 'New',
-                    }}
-                  >
-                    <ProForm.Group>
-                      <ProFormText
-                        name={['key']}
-                        placeholder="Key"
-                        rules={[{ validator: validateK8sKey }]}
-                      />
-                      <ProFormText name={['value']} placeholder="Value" />
-                    </ProForm.Group>
-                  </ProFormList>
-                )
-              },
-            },
-            {
-              title: <FormattedMessage id="mountOptions" />,
-              key: 'mountOptions',
-              render: () => (
-                <ProFormList
-                  name={'mountOptions'}
-                  creatorButtonProps={{
-                    position: 'bottom',
-                    creatorButtonText: 'New',
-                  }}
-                >
-                  <ProForm.Group>
-                    <ProFormText name={['value']}>
-                      <Input placeholder="Value" />
-                    </ProFormText>
-                  </ProForm.Group>
-                </ProFormList>
-              ),
-            },
-            {
-              title: <FormattedMessage id="envs" />,
-              key: 'envs',
-              render: () => (
-                <ProFormList
-                  name={'env'}
-                  creatorButtonProps={{
-                    position: 'bottom',
-                    creatorButtonText: 'New',
-                  }}
-                  creatorRecord={{
-                    name: '',
-                    valueType: 'value',
-                  }}
-                >
-                  <ProForm.Group>
-                    <ProFormText
-                      name={'name'}
-                      placeholder="Name"
-                      required
-                      rules={[
-                        {
-                          required: true,
-                          message: 'Name is required!',
-                        },
-                        { validator: validateEnvVarName },
-                      ]}
-                    />
+      <PVCSelectorForm patch={patch} onUpdateSelector={onUpdateSelector} />
 
-                    <ProFormSelect
-                      name="valueType"
-                      valueEnum={{
-                        value: 'Value',
-                        configMapKeyRef: 'ConfigMap',
-                        secretKeyRef: 'Secret',
-                        fieldRef: 'FieldRef',
-                      }}
-                      placeholder="Type"
-                      initialValue="value"
-                    />
+      <Divider className="config-subsection-divider" />
 
-                    <ProFormDependency name={['valueType']}>
-                      {({ valueType }) => {
-                        switch (valueType) {
-                          case 'value':
-                            return (
-                              <ProFormText name="value" placeholder="Value" />
-                            )
-                          case 'configMapKeyRef':
-                            return (
-                              <>
-                                <ProFormText
-                                  name={[
-                                    'valueFrom',
-                                    'configMapKeyRef',
-                                    'name',
-                                  ]}
-                                  placeholder="ConfigMap Name"
-                                  required
-                                  rules={[
-                                    {
-                                      required: true,
-                                      message: 'ConfigMap name is required!',
-                                    },
-                                  ]}
-                                />
-                                <ProFormText
-                                  name={['valueFrom', 'configMapKeyRef', 'key']}
-                                  placeholder="Key"
-                                  required
-                                  rules={[
-                                    {
-                                      required: true,
-                                      message: 'Key is required!',
-                                    },
-                                  ]}
-                                />
-                              </>
-                            )
-                          case 'secretKeyRef':
-                            return (
-                              <>
-                                <ProFormText
-                                  name={['valueFrom', 'secretKeyRef', 'name']}
-                                  placeholder="Secret Name"
-                                  required
-                                  rules={[
-                                    {
-                                      required: true,
-                                      message: 'Secret name is required!',
-                                    },
-                                  ]}
-                                />
-                                <ProFormText
-                                  name={['valueFrom', 'secretKeyRef', 'key']}
-                                  placeholder="Key"
-                                  required
-                                  rules={[
-                                    {
-                                      required: true,
-                                      message: 'Key is required!',
-                                    },
-                                  ]}
-                                />
-                              </>
-                            )
-                          case 'fieldRef':
-                            return (
-                              <ProFormText
-                                name={['valueFrom', 'fieldRef', 'fieldPath']}
-                                placeholder="Field Path (e.g., metadata.name)"
-                                required
-                                rules={[
-                                  {
-                                    required: true,
-                                    message: 'Field path is required!',
-                                  },
-                                ]}
-                              />
-                            )
-                          default:
-                            return (
-                              <ProFormText name="value" placeholder="Value" />
-                            )
-                        }
-                      }}
-                    </ProFormDependency>
-                  </ProForm.Group>
-                </ProFormList>
-              ),
-            },
-            {
-              title: <FormattedMessage id="resourceRequests" />,
-              key: 'resourceRequests',
-              render: () => (
-                <ProForm.Item name={['resources', 'requests']}>
+      <section className="config-subsection">
+        <div className="config-subsection-title">
+          <FormattedMessage id="basicPatch" />
+        </div>
+
+        <Row gutter={[16, 4]}>
+          <Col xs={24} md={12}>
+            <ProForm.Item
+              name={'ceMountImage'}
+              label={<FormattedMessage id="ceImage" />}
+            >
+              <MountImageInput
+                edition="ce"
+                placeholder="juicedata/mount:ce-..."
+              />
+            </ProForm.Item>
+          </Col>
+          <Col xs={24} md={12}>
+            <ProForm.Item
+              name={'eeMountImage'}
+              label={<FormattedMessage id="eeImage" />}
+            >
+              <MountImageInput
+                edition="ee"
+                placeholder="juicedata/mount:ee-..."
+              />
+            </ProForm.Item>
+          </Col>
+
+          <Col xs={24} md={8}>
+            <ProForm.Item name={'imagePullPolicy'} label="imagePullPolicy">
+              <Select
+                allowClear
+                placeholder="Default"
+                options={['Always', 'IfNotPresent', 'Never'].map((v) => ({
+                  label: v,
+                  value: v,
+                }))}
+              />
+            </ProForm.Item>
+          </Col>
+          <Col xs={24} md={8}>
+            <ProForm.Item name={'dnsPolicy'} label="dnsPolicy">
+              <Select
+                allowClear
+                placeholder="Default"
+                options={[...validDnsPolicies].map((v) => ({
+                  label: v,
+                  value: v,
+                }))}
+              />
+            </ProForm.Item>
+          </Col>
+          <Col xs={24} md={8}>
+            <ProForm.Item
+              name={'terminationGracePeriodSeconds'}
+              label="terminationGracePeriodSeconds"
+            >
+              <InputNumber
+                min={0}
+                style={{ width: '100%' }}
+                placeholder="Default"
+              />
+            </ProForm.Item>
+          </Col>
+
+          <Col xs={24} md={12}>
+            <div className="config-inline-switches">
+              <div className="config-inline-switch-item">
+                <span className="config-inline-switch-label">hostNetwork</span>
+                <ProForm.Item name={'hostNetwork'} valuePropName="checked" noStyle>
+                  <Switch size="small" />
+                </ProForm.Item>
+              </div>
+              <div className="config-inline-switch-item">
+                <span className="config-inline-switch-label">hostPID</span>
+                <ProForm.Item name={'hostPID'} valuePropName="checked" noStyle>
+                  <Switch size="small" />
+                </ProForm.Item>
+              </div>
+            </div>
+          </Col>
+        </Row>
+
+        <Row gutter={[16, 12]} style={{ marginTop: 8, marginBottom: 16 }}>
+          <Col xs={24} md={12}>
+            <div className="config-resource-box">
+              <div className="config-resource-box-title">
+                <FormattedMessage id="resourceRequests" />
+              </div>
+              <Row gutter={12}>
+                <Col span={12}>
                   <ProFormText
                     name={['resources', 'requests', 'cpu']}
-                    label={'CPU'}
+                    label={<FormattedMessage id="cpu" />}
+                    placeholder="e.g. 100m"
                     rules={[{ validator: validateCPUQuantity }]}
                   />
+                </Col>
+                <Col span={12}>
                   <ProFormText
                     name={['resources', 'requests', 'memory']}
-                    label={'Memory'}
+                    label={<FormattedMessage id="memory" />}
+                    placeholder="e.g. 256Mi"
                     rules={[{ validator: validateMemoryQuantity }]}
                   />
-                </ProForm.Item>
-              ),
-            },
-            {
-              title: <FormattedMessage id="resourceLimits" />,
-              key: 'resourceLimits',
-              render: () => (
-                <ProForm.Item name={['resources', 'limits']}>
+                </Col>
+              </Row>
+            </div>
+          </Col>
+          <Col xs={24} md={12}>
+            <div className="config-resource-box">
+              <div className="config-resource-box-title">
+                <FormattedMessage id="resourceLimits" />
+              </div>
+              <Row gutter={12}>
+                <Col span={12}>
                   <ProFormText
                     name={['resources', 'limits', 'cpu']}
-                    label={'CPU'}
+                    label={<FormattedMessage id="cpu" />}
+                    placeholder="e.g. 2"
                     rules={[{ validator: validateCPUQuantity }]}
                   />
+                </Col>
+                <Col span={12}>
                   <ProFormText
                     name={['resources', 'limits', 'memory']}
-                    label={'Memory'}
+                    label={<FormattedMessage id="memory" />}
+                    placeholder="e.g. 2Gi"
                     rules={[{ validator: validateMemoryQuantity }]}
                   />
-                </ProForm.Item>
-              ),
-            },
-            {
-              title: 'hostNetwork',
-              key: 'hostNetwork',
-              render: () => (
-                <div className="patch-form-checkbox-item">
-                  <ProFormCheckbox name={'hostNetwork'} />
-                </div>
-              ),
-            },
-            {
-              title: 'hostPID',
-              key: 'hostPID',
-              render: () => (
-                <div className="patch-form-checkbox-item">
-                  <ProFormCheckbox name={'hostPID'} />
-                </div>
-              ),
-            },
-            {
-              title: 'terminationGracePeriodSeconds',
-              key: 'terminationGracePeriodSeconds',
-              render: () => (
-                <ProForm.Item name={'terminationGracePeriodSeconds'}>
-                  <InputNumber min={0} />
-                </ProForm.Item>
-              ),
-            },
-            {
-              title: <FormattedMessage id="cacheDir" />,
-              key: 'cacheDir',
-              render: () => (
-                <ProFormList
-                  name={'cacheDirs'}
-                  creatorButtonProps={{
-                    position: 'bottom',
-                    creatorButtonText: 'New',
-                  }}
-                  creatorRecord={{
-                    type: 'HostPath',
-                    path: '',
-                  }}
-                >
-                  <ProForm.Group>
-                    <ProFormSelect
-                      name="type"
-                      valueEnum={{
-                        HostPath: 'HostPath',
-                        PVC: 'PVC',
-                        EmptyDir: 'EmptyDir',
-                      }}
-                      required={true}
-                      placeholder="Type"
-                      rules={[
-                        {
-                          required: true,
-                          message: 'Please select cache type!',
-                        },
-                      ]}
-                    />
+                </Col>
+              </Row>
+            </div>
+          </Col>
+        </Row>
 
-                    <ProFormDependency name={['type']}>
-                      {({ type }) => {
-                        switch (type) {
-                          case 'HostPath':
-                            return (
+        <Row gutter={[16, 12]}>
+          <Col xs={24} lg={12}>
+            <div className="config-list-field">
+              <ProFormList
+                name={'labels'}
+                label={<FormattedMessage id="labels" />}
+                creatorButtonProps={{
+                  position: 'bottom',
+                  creatorButtonText: 'New',
+                }}
+              >
+                <div className="config-kv-row">
+                  <ProFormText
+                    name={['key']}
+                    placeholder="Key"
+                    rules={[{ validator: validateK8sKey }]}
+                  />
+                  <ProFormText
+                    name={['value']}
+                    placeholder="Value"
+                    rules={[{ validator: validateLabelValue }]}
+                  />
+                </div>
+              </ProFormList>
+            </div>
+          </Col>
+
+          <Col xs={24} lg={12}>
+            <div className="config-list-field">
+              <ProFormList
+                name={'annotations'}
+                label={<FormattedMessage id="annotations" />}
+                creatorButtonProps={{
+                  position: 'bottom',
+                  creatorButtonText: 'New',
+                }}
+              >
+                <div className="config-kv-row">
+                  <ProFormText
+                    name={['key']}
+                    placeholder="Key"
+                    rules={[{ validator: validateK8sKey }]}
+                  />
+                  <ProFormText name={['value']} placeholder="Value" />
+                </div>
+              </ProFormList>
+            </div>
+          </Col>
+
+          <Col xs={24} lg={12}>
+            <div className="config-list-field">
+              <ProFormList
+                name={'mountOptions'}
+                label={<FormattedMessage id="mountOptions" />}
+                creatorButtonProps={{
+                  position: 'bottom',
+                  creatorButtonText: 'New',
+                }}
+              >
+                <div className="config-single-row">
+                  <ProFormText
+                    name={['value']}
+                    placeholder="e.g. buffer-size=4G"
+                  />
+                </div>
+              </ProFormList>
+            </div>
+          </Col>
+
+          <Col xs={24} lg={12}>
+            <div className="config-list-field">
+              <ProFormList
+                name={'cacheDirs'}
+                label={<FormattedMessage id="cacheDir" />}
+                creatorButtonProps={{
+                  position: 'bottom',
+                  creatorButtonText: 'New',
+                }}
+                creatorRecord={{
+                  type: 'HostPath',
+                  path: '',
+                }}
+              >
+                <div className="config-dynamic-row">
+                  <ProFormSelect
+                    name="type"
+                    valueEnum={{
+                      HostPath: 'HostPath',
+                      PVC: 'PVC',
+                      EmptyDir: 'EmptyDir',
+                    }}
+                    required={true}
+                    placeholder="Type"
+                    fieldProps={{ style: { width: 120 } }}
+                    rules={[
+                      {
+                        required: true,
+                        message: 'Please select cache type!',
+                      },
+                    ]}
+                  />
+
+                  <ProFormDependency name={['type']}>
+                    {({ type }) => {
+                      switch (type) {
+                        case 'HostPath':
+                          return (
+                            <ProFormText
+                              name="path"
+                              placeholder="Host path"
+                              required
+                              rules={[
+                                {
+                                  required: true,
+                                  message:
+                                    'Path is required when type is HostPath!',
+                                },
+                              ]}
+                            />
+                          )
+                        case 'PVC':
+                          return (
+                            <ProFormText
+                              name="name"
+                              placeholder="PVC name"
+                              required
+                              rules={[
+                                {
+                                  required: true,
+                                  message:
+                                    'Name is required when type is PVC!',
+                                },
+                              ]}
+                            />
+                          )
+                        case 'EmptyDir':
+                          return (
+                            <>
+                              <ProFormSelect
+                                name="medium"
+                                valueEnum={{
+                                  Memory: 'Memory',
+                                  HugePages: 'HugePages',
+                                  HugePagesPrefix: 'HugePages-',
+                                }}
+                                placeholder="Medium"
+                                fieldProps={{ style: { width: 130 } }}
+                              />
                               <ProFormText
-                                name="path"
-                                id="hostPath"
-                                placeholder="host path"
+                                name="sizeLimit"
+                                placeholder="Size Limit"
+                              />
+                            </>
+                          )
+                      }
+                      return null
+                    }}
+                  </ProFormDependency>
+                </div>
+              </ProFormList>
+            </div>
+          </Col>
+
+          <Col span={24}>
+            <div className="config-list-field">
+              <ProFormList
+                name={'env'}
+                label={<FormattedMessage id="envs" />}
+                creatorButtonProps={{
+                  position: 'bottom',
+                  creatorButtonText: 'New',
+                }}
+                creatorRecord={{
+                  name: '',
+                  valueType: 'value',
+                }}
+              >
+                <div className="config-dynamic-row">
+                  <ProFormText
+                    name={'name'}
+                    placeholder="Name"
+                    required
+                    rules={[
+                      {
+                        required: true,
+                        message: 'Name is required!',
+                      },
+                      { validator: validateEnvVarName },
+                    ]}
+                  />
+
+                  <ProFormSelect
+                    name="valueType"
+                    valueEnum={{
+                      value: 'Value',
+                      configMapKeyRef: 'ConfigMap',
+                      secretKeyRef: 'Secret',
+                      fieldRef: 'FieldRef',
+                    }}
+                    placeholder="Type"
+                    initialValue="value"
+                    fieldProps={{ style: { width: 130 } }}
+                  />
+
+                  <ProFormDependency name={['valueType']}>
+                    {({ valueType }) => {
+                      switch (valueType) {
+                        case 'value':
+                          return (
+                            <ProFormText name="value" placeholder="Value" />
+                          )
+                        case 'configMapKeyRef':
+                          return (
+                            <>
+                              <ProFormText
+                                name={[
+                                  'valueFrom',
+                                  'configMapKeyRef',
+                                  'name',
+                                ]}
+                                placeholder="ConfigMap Name"
                                 required
                                 rules={[
                                   {
                                     required: true,
-                                    message:
-                                      'Path is required when type is HostPath!',
+                                    message: 'ConfigMap name is required!',
                                   },
                                 ]}
                               />
-                            )
-                          case 'PVC':
-                            return (
                               <ProFormText
-                                name="name"
-                                id="pvcName"
-                                placeholder="PVC name"
+                                name={['valueFrom', 'configMapKeyRef', 'key']}
+                                placeholder="Key"
                                 required
                                 rules={[
                                   {
                                     required: true,
-                                    message:
-                                      'Name is required when type is PVC!',
+                                    message: 'Key is required!',
                                   },
                                 ]}
                               />
-                            )
-                          case 'EmptyDir':
-                            return (
-                              <>
-                                <ProFormSelect
-                                  name="medium"
-                                  id="medium"
-                                  valueEnum={{
-                                    Memory: 'Memory',
-                                    HugePages: 'HugePages',
-                                    HugePagesPrefix: 'HugePages-',
-                                  }}
-                                  placeholder="medium"
-                                />
-                                <ProFormText
-                                  name="sizeLimit"
-                                  id="sizeLimit"
-                                  placeholder="Size Limit"
-                                />
-                              </>
-                            )
-                        }
-                        return null
-                      }}
-                    </ProFormDependency>
-                  </ProForm.Group>
-                </ProFormList>
-              ),
-            },
-          ]}
-        />
-      </ProCard>
-    </ProForm.Item>
+                            </>
+                          )
+                        case 'secretKeyRef':
+                          return (
+                            <>
+                              <ProFormText
+                                name={['valueFrom', 'secretKeyRef', 'name']}
+                                placeholder="Secret Name"
+                                required
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: 'Secret name is required!',
+                                  },
+                                ]}
+                              />
+                              <ProFormText
+                                name={['valueFrom', 'secretKeyRef', 'key']}
+                                placeholder="Key"
+                                required
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: 'Key is required!',
+                                  },
+                                ]}
+                              />
+                            </>
+                          )
+                        case 'fieldRef':
+                          return (
+                            <ProFormText
+                              name={['valueFrom', 'fieldRef', 'fieldPath']}
+                              placeholder="Field Path (e.g., metadata.name)"
+                              required
+                              rules={[
+                                {
+                                  required: true,
+                                  message: 'Field path is required!',
+                                },
+                              ]}
+                            />
+                          )
+                        default:
+                          return (
+                            <ProFormText name="value" placeholder="Value" />
+                          )
+                      }
+                    }}
+                  </ProFormDependency>
+                </div>
+              </ProFormList>
+            </div>
+          </Col>
+        </Row>
+      </section>
+    </div>
   )
 }
 

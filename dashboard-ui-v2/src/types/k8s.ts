@@ -131,6 +131,13 @@ export type PodDiffConfig = {
 
 export type OriginConfig = {
   enableNodeSelector?: boolean
+  enableNativeSidecar?: boolean
+  enableSetQuota?: boolean
+  enableControllerSetQuota?: boolean
+  enableAutoRemoveRequestResources?: boolean
+  enableAutoAbortStuckMountPod?: boolean
+  enableLazyUmountTarget?: boolean
+  enableKubeletListMountPod?: boolean
   mountPodPatch?: OriginMountPodPatch[]
 }
 
@@ -151,6 +158,7 @@ export type OriginMountPatch = {
   annotations?: { [name: string]: string }
   hostNetwork?: boolean
   hostPID?: boolean
+  imagePullPolicy?: string
   HostnameKey?: string
   livenessProbe?: Probe
   readinessProbe?: Probe

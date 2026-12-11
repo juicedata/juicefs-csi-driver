@@ -31,6 +31,26 @@ const ReactDiffViewer = (
   ReactDiffViewerModule as unknown as { default: typeof ReactDiffViewerModule }
 ).default
 
+const extractGlobalConfig = (cfg?: OriginConfig) => {
+  if (!cfg) return {}
+  const rest = { ...cfg }
+  delete rest.mountPodPatch
+  return rest
+}
+
+const stringifyYaml = (value: unknown): string => {
+  if (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Object.keys(value as Record<string, unknown>).length === 0)
+  ) {
+    return ''
+  }
+  return YAML.stringify(value)
+}
+
 const ConfigUpdateConfirmModal: React.FC<{
   modalOpen: boolean
   onOk: () => void
@@ -63,9 +83,9 @@ const ConfigUpdateConfirmModal: React.FC<{
     if (modalOpen) {
       try {
         setOldConfig(
-          YAML.parse(data?.data?.['config.yaml'] || '') as OriginConfig,
+          (YAML.parse(data?.data?.['config.yaml'] || '') || {}) as OriginConfig,
         )
-        setNewConfig(YAML.parse(configData) as OriginConfig)
+        setNewConfig((YAML.parse(configData || '') || {}) as OriginConfig)
         selectorActions
           .execute({
             data: {
@@ -112,40 +132,58 @@ const ConfigUpdateConfirmModal: React.FC<{
     newConfig?: OriginConfig,
     pvcs?: PVCWithPod[][],
   ) => {
-    if (!oldConfig || !newConfig || !pvcs) {
+    if (!oldConfig && !newConfig) {
       return []
     }
     const result = []
-    let j = 0
-    for (let i = 0; i < pvcs.length; i++) {
-      const oldData = oldConfig.mountPodPatch
-        ? oldConfig.mountPodPatch[i]
-        : undefined
-      const newData = newConfig.mountPodPatch
-        ? newConfig.mountPodPatch[i]
-        : undefined
-      if (YAML.stringify(oldData) !== YAML.stringify(newData)) {
+
+    const oldGlobalYaml = stringifyYaml(extractGlobalConfig(oldConfig))
+    const newGlobalYaml = stringifyYaml(extractGlobalConfig(newConfig))
+    if (oldGlobalYaml !== newGlobalYaml) {
+      result.push({
+        key: 'global',
+        label: <FormattedMessage id="globalSettings" />,
+        children: (
+          <ProCard title={<FormattedMessage id="updatePatch" />}>
+            <ReactDiffViewer
+              oldValue={oldGlobalYaml}
+              newValue={newGlobalYaml}
+              splitView={true}
+            />
+          </ProCard>
+        ),
+      })
+    }
+
+    const oldPatches = oldConfig?.mountPodPatch ?? []
+    const newPatches = newConfig?.mountPodPatch ?? []
+    const patchCount = Math.max(oldPatches.length, newPatches.length)
+    for (let i = 0; i < patchCount; i++) {
+      const oldYaml = stringifyYaml(oldPatches[i])
+      const newYaml = stringifyYaml(newPatches[i])
+      if (oldYaml !== newYaml) {
         result.push({
-          key: j,
+          key: `patch-${i}`,
           label: PvcPop(i, pvcs),
           children: (
             <>
               <ProCard title={<FormattedMessage id="updatePatch" />}>
                 <ReactDiffViewer
-                  oldValue={YAML.stringify(oldData)}
-                  newValue={YAML.stringify(newData)}
+                  oldValue={oldYaml}
+                  newValue={newYaml}
                   splitView={true}
                 />
               </ProCard>
-              <PVCWithSelector pvcs={pvcs[i]} />
+              {pvcs && pvcs[i] && <PVCWithSelector pvcs={pvcs[i]} />}
             </>
           ),
         })
-        j++
       }
     }
     return result
   }
+
+  const diffItems = configDiff(oldConfig, newConfig, pvcs)
 
   return (
     <Modal
@@ -171,10 +209,10 @@ const ConfigUpdateConfirmModal: React.FC<{
       )}
     >
       <Collapse
-        key={'config-update'}
+        key={diffItems.map((item) => item.key).join(',') || 'config-update'}
         style={{ marginBottom: 16 }}
-        defaultActiveKey={[0]}
-        items={configDiff(oldConfig, newConfig, pvcs)}
+        defaultActiveKey={diffItems.map((item) => item.key)}
+        items={diffItems}
       />
     </Modal>
   )
