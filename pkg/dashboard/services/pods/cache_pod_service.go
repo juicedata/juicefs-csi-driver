@@ -224,11 +224,12 @@ func (s *CachePodService) ListSysPods(c *gin.Context) (*ListSysPodResult, error)
 	nameFilter := c.Query("name")
 	namespaceFilter := c.Query("namespace")
 	nodeFilter := c.Query("node")
+	typeFilter := c.Query("type")
 	required := func(pod *corev1.Pod) bool {
 		return (nameFilter == "" || strings.Contains(pod.Name, nameFilter)) &&
 			(namespaceFilter == "" || strings.Contains(pod.Namespace, namespaceFilter)) &&
-			(nodeFilter == "" || strings.Contains(pod.Spec.NodeName, nodeFilter))
-
+			(nodeFilter == "" || strings.Contains(pod.Spec.NodeName, nodeFilter)) &&
+			(typeFilter == "" || utils.SysPodType(pod) == typeFilter)
 	}
 	pods := make([]*corev1.Pod, 0, s.sysIndexes.Length())
 	for name := range s.sysIndexes.Iterate(c, descend) {
@@ -271,20 +272,23 @@ func (s *CachePodService) ListSysPods(c *gin.Context) (*ListSysPodResult, error)
 		endIndex = uint64(len(pods))
 	}
 	for i := startIndex; i < endIndex; i++ {
-		var node corev1.Node
-		err := s.client.Get(c, types.NamespacedName{Name: pods[i].Spec.NodeName}, &node)
-		if err != nil {
-			podLog.Error(err, "get node error", "node", pods[i].Spec.NodeName)
-			continue
-		}
+		var nodePtr *corev1.Node
 		var csiNode *corev1.Pod
-		csiNode, err = s.getCSINode(c, pods[i].Spec.NodeName)
-		if err != nil {
-			podLog.Error(err, "get csi node error", "node", pods[i].Spec.NodeName)
+		if pods[i].Spec.NodeName != "" {
+			var node corev1.Node
+			if err := s.client.Get(c, types.NamespacedName{Name: pods[i].Spec.NodeName}, &node); err != nil {
+				podLog.Error(err, "get node error", "node", pods[i].Spec.NodeName)
+			} else {
+				nodePtr = &node
+			}
+			csiNode, err = s.getCSINode(c, pods[i].Spec.NodeName)
+			if err != nil {
+				podLog.Error(err, "get csi node error", "node", pods[i].Spec.NodeName)
+			}
 		}
 		result.Pods = append(result.Pods, PodExtra{
 			Pod:     pods[i],
-			Node:    &node,
+			Node:    nodePtr,
 			CsiNode: csiNode,
 		})
 	}
@@ -428,4 +432,27 @@ func (s *CachePodService) ListSidecarUpgradeTargets(ctx context.Context, namespa
 // ListSidecarUpgradeDiffs delegates to podService as it requires real-time data.
 func (s *CachePodService) ListSidecarUpgradeDiffs(ctx context.Context, namespace string) (map[string]config.SidecarUpgradeDiff, error) {
 	return s.podService.ListSidecarUpgradeDiffs(ctx, namespace)
+}
+
+// ListAllAppPods walks the app pod index maintained by the reconciler, so the
+// cost is proportional to the number of JuiceFS app pods rather than to all
+// pods in the cluster. It applies the same filter as ListAppPods.
+func (s *CachePodService) ListAllAppPods(ctx context.Context) ([]corev1.Pod, error) {
+	// cancel stops the iterator goroutine, which holds the index read lock
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pods := make([]corev1.Pod, 0, s.appIndexes.Length())
+	for name := range s.appIndexes.Iterate(ctx, false) {
+		var pod corev1.Pod
+		if err := s.client.Get(ctx, name, &pod); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		if utils.IsAppPod(&pod) || utils.IsAppPodShouldList(ctx, s.client, &pod) {
+			pods = append(pods, pod)
+		}
+	}
+	return pods, ctx.Err()
 }

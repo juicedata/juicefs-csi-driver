@@ -15,7 +15,7 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { AlertTwoTone } from '@ant-design/icons'
+import { AlertTwoTone, ReloadOutlined } from '@ant-design/icons'
 import { PageContainer, ProColumns, ProTable } from '@ant-design/pro-components'
 import {
   Badge,
@@ -156,7 +156,7 @@ const PVList: React.FC<unknown> = () => {
     time: 'ascend',
   })
 
-  const { data, isLoading, mutate } = usePVs({
+  const { data, isLoading, isValidating, mutate } = usePVs({
     current: pagination.current,
     pageSize: pagination.pageSize,
     sort: sorter,
@@ -195,8 +195,14 @@ const PVList: React.FC<unknown> = () => {
         toolbar={{ actions: [<StorageResourceActions key="create" kind="pv" onSaved={async () => { await mutate() }} />] }}
         headerTitle={<FormattedMessage id="pvTableName" />}
         rowKey={(record) => record.metadata?.uid || ''}
-        loading={isLoading}
+        loading={isLoading || isValidating}
         dataSource={data?.pvs}
+        options={{
+          reload: () => {
+            void mutate()
+          },
+          reloadIcon: <ReloadOutlined spin={isValidating} />,
+        }}
         columns={columns}
         onChange={handleTableChange}
         search={{
