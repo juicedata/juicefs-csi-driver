@@ -212,6 +212,7 @@ func (api *API) buildOverview(ctx context.Context, now time.Time) *OverviewResul
 	b := &overviewBuilder{api: api, now: now, result: &OverviewResult{
 		DashboardVersion: driver.GetVersion(),
 		SysNamespace:     api.sysNamespace,
+		Components:       []ComponentStatus{},
 		Issues:           []OverviewIssue{},
 		Events:           []OverviewEvent{},
 	}}
@@ -618,6 +619,9 @@ func (b *overviewBuilder) collectEvents(ctx context.Context) {
 	}
 	for _, ev := range events.Items {
 		last := ev.LastTimestamp
+		if ev.Series != nil && !ev.Series.LastObservedTime.IsZero() && ev.Series.LastObservedTime.After(last.Time) {
+			last = metav1.NewTime(ev.Series.LastObservedTime.Time)
+		}
 		if last.IsZero() {
 			last = metav1.NewTime(ev.EventTime.Time)
 		}
