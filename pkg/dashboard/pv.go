@@ -266,7 +266,13 @@ func (api *API) listPVCWithSelectorHandler() gin.HandlerFunc {
 		}
 		mountPodMaps := make(map[string][]corev1.Pod)
 		for _, po := range mountPods {
-			mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]] = append(mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]], po)
+			mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]] = append(mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]], corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: po.Namespace,
+					Name:      po.Name,
+					UID:       po.UID,
+				},
+			})
 		}
 
 		results := make([][]PVCWithMountPod, len(cfg.MountPodPatch))
@@ -278,7 +284,7 @@ func (api *API) listPVCWithSelectorHandler() gin.HandlerFunc {
 			}
 		}
 		if !hasSelector {
-			c.IndentedJSON(200, results)
+			c.JSON(200, results)
 			return
 		}
 
@@ -308,13 +314,19 @@ func (api *API) listPVCWithSelectorHandler() gin.HandlerFunc {
 					mps = m
 				}
 				pmp = append(pmp, PVCWithMountPod{
-					PVC:       pvc,
+					PVC: corev1.PersistentVolumeClaim{
+						ObjectMeta: metav1.ObjectMeta{
+							Namespace: pvc.Namespace,
+							Name:      pvc.Name,
+							UID:       pvc.UID,
+						},
+					},
 					MountPods: mps,
 				})
 			}
 			results[i] = pmp
 		}
-		c.IndentedJSON(200, results)
+		c.JSON(200, results)
 	}
 }
 

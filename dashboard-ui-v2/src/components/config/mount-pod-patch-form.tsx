@@ -22,16 +22,33 @@ import {
   ProFormSelect,
   ProFormText,
 } from '@ant-design/pro-components'
-import { AutoComplete, Col, Divider, InputNumber, Radio, Row, Select, Tag } from 'antd'
-import { FormattedMessage } from 'react-intl'
+import {
+  AutoComplete,
+  Checkbox,
+  Col,
+  Divider,
+  InputNumber,
+  Radio,
+  Row,
+  Select,
+  Tag,
+  Tooltip,
+} from 'antd'
+import { QuestionCircleOutlined } from '@ant-design/icons'
+import { FormattedMessage, useIntl } from 'react-intl'
 
 import { HiddenValue } from '@/components/config/global-settings.tsx'
 import MountImageInput from '@/components/config/mount-image-input.tsx'
 import PVCSelectorForm from '@/components/config/pvc-selector-form.tsx'
-import { mountPodPatch, pvcSelector } from '@/types/config.ts'
+import {
+  isManagedAnnotationKey,
+  mountPodPatch,
+  pvcSelector,
+} from '@/types/config.ts'
 import {
   validateCPUQuantity,
   validateEnvVarName,
+  validateGoDuration,
   validateK8sKey,
   validateLabelValue,
   validateMemoryQuantity,
@@ -43,6 +60,7 @@ const MountPodPatchForm: React.FC<{
   onUpdateSelector?: (patch: Partial<pvcSelector>) => void
 }> = (props) => {
   const { patch, onUpdateSelector } = props
+  const intl = useIntl()
 
   return (
     <div className="config-patch-form">
@@ -83,7 +101,7 @@ const MountPodPatchForm: React.FC<{
             </ProForm.Item>
           </Col>
 
-          <Col xs={24} md={8}>
+          <Col xs={24} md={6}>
             <ProForm.Item name={'imagePullPolicy'} label="imagePullPolicy">
               <Select
                 allowClear
@@ -95,7 +113,7 @@ const MountPodPatchForm: React.FC<{
               />
             </ProForm.Item>
           </Col>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={6}>
             <ProForm.Item name={'dnsPolicy'} label="dnsPolicy">
               <Select
                 allowClear
@@ -107,7 +125,7 @@ const MountPodPatchForm: React.FC<{
               />
             </ProForm.Item>
           </Col>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={6}>
             <ProForm.Item
               name={'terminationGracePeriodSeconds'}
               label="terminationGracePeriodSeconds"
@@ -118,6 +136,22 @@ const MountPodPatchForm: React.FC<{
                 placeholder="Default"
               />
             </ProForm.Item>
+          </Col>
+          <Col xs={24} md={6}>
+            <ProFormText
+              name="deleteDelay"
+              label={
+                <span>
+                  <FormattedMessage id="deleteDelay" />{' '}
+                  <Tooltip title={<FormattedMessage id="deleteDelayTooltip" />}>
+                    <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                  </Tooltip>
+                </span>
+              }
+              placeholder="e.g. 5m, 1h, 0s"
+              fieldProps={{ allowClear: true }}
+              rules={[{ validator: validateGoDuration }]}
+            />
           </Col>
 
           <Col xs={24}>
@@ -168,62 +202,136 @@ const MountPodPatchForm: React.FC<{
                   </Radio.Group>
                 </ProForm.Item>
               </div>
+              <div className="config-inline-switch-item">
+                <span className="config-inline-switch-label">
+                  <FormattedMessage id="cleanCache" />{' '}
+                  <Tooltip title={<FormattedMessage id="cleanCacheTooltip" />}>
+                    <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                  </Tooltip>
+                </span>
+                <ProForm.Item
+                  name={'cleanCache'}
+                  initialValue="default"
+                  noStyle
+                >
+                  <Radio.Group
+                    aria-label="juicefs-clean-cache"
+                    optionType="button"
+                    buttonStyle="solid"
+                    size="small"
+                  >
+                    <Radio.Button value="default">
+                      <FormattedMessage id="default" />
+                    </Radio.Button>
+                    <Radio.Button value="on">
+                      <FormattedMessage id="enabled" />
+                    </Radio.Button>
+                    <Radio.Button value="off">
+                      <FormattedMessage id="disabled" />
+                    </Radio.Button>
+                  </Radio.Group>
+                </ProForm.Item>
+              </div>
             </div>
           </Col>
         </Row>
 
-        <Row gutter={[16, 12]} style={{ marginTop: 8, marginBottom: 16 }}>
-          <Col xs={24} md={12}>
-            <div className="config-resource-box">
-              <div className="config-resource-box-title">
-                <FormattedMessage id="resourceRequests" />
-              </div>
-              <Row gutter={12}>
-                <Col span={12}>
-                  <ProFormText
-                    name={['resources', 'requests', 'cpu']}
-                    label={<FormattedMessage id="cpu" />}
-                    placeholder="e.g. 100m"
-                    rules={[{ validator: validateCPUQuantity }]}
-                  />
-                </Col>
-                <Col span={12}>
-                  <ProFormText
-                    name={['resources', 'requests', 'memory']}
-                    label={<FormattedMessage id="memory" />}
-                    placeholder="e.g. 256Mi"
-                    rules={[{ validator: validateMemoryQuantity }]}
-                  />
-                </Col>
-              </Row>
-            </div>
-          </Col>
-          <Col xs={24} md={12}>
-            <div className="config-resource-box">
-              <div className="config-resource-box-title">
-                <FormattedMessage id="resourceLimits" />
-              </div>
-              <Row gutter={12}>
-                <Col span={12}>
-                  <ProFormText
-                    name={['resources', 'limits', 'cpu']}
-                    label={<FormattedMessage id="cpu" />}
-                    placeholder="e.g. 2"
-                    rules={[{ validator: validateCPUQuantity }]}
-                  />
-                </Col>
-                <Col span={12}>
-                  <ProFormText
-                    name={['resources', 'limits', 'memory']}
-                    label={<FormattedMessage id="memory" />}
-                    placeholder="e.g. 2Gi"
-                    rules={[{ validator: validateMemoryQuantity }]}
-                  />
-                </Col>
-              </Row>
-            </div>
-          </Col>
-        </Row>
+        <div className="config-resource-header">
+          <span className="config-resource-hint">
+            <FormattedMessage id="resourcesSectionHint" />
+          </span>
+          <span className="config-resource-clear-toggle">
+            <ProForm.Item name="clearResources" valuePropName="checked" noStyle>
+              <Checkbox>
+                <FormattedMessage id="clearResources" />
+              </Checkbox>
+            </ProForm.Item>
+            <Tooltip title={<FormattedMessage id="clearResourcesTooltip" />}>
+              <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+            </Tooltip>
+          </span>
+        </div>
+
+        <ProFormDependency name={['clearResources']}>
+          {({ clearResources }) => (
+            <Row gutter={[16, 12]} style={{ marginBottom: 16 }}>
+              <Col xs={24} md={12}>
+                <div
+                  className={`config-resource-box${clearResources ? ' config-resource-box-disabled' : ''}`}
+                >
+                  <div className="config-resource-box-title">
+                    <FormattedMessage id="resourceRequests" />
+                  </div>
+                  <Row gutter={12}>
+                    <Col span={12}>
+                      <ProFormText
+                        name={['resources', 'requests', 'cpu']}
+                        label={<FormattedMessage id="cpu" />}
+                        placeholder="e.g. 100m"
+                        disabled={Boolean(clearResources)}
+                        rules={
+                          clearResources
+                            ? []
+                            : [{ validator: validateCPUQuantity }]
+                        }
+                      />
+                    </Col>
+                    <Col span={12}>
+                      <ProFormText
+                        name={['resources', 'requests', 'memory']}
+                        label={<FormattedMessage id="memory" />}
+                        placeholder="e.g. 256Mi"
+                        disabled={Boolean(clearResources)}
+                        rules={
+                          clearResources
+                            ? []
+                            : [{ validator: validateMemoryQuantity }]
+                        }
+                      />
+                    </Col>
+                  </Row>
+                </div>
+              </Col>
+              <Col xs={24} md={12}>
+                <div
+                  className={`config-resource-box${clearResources ? ' config-resource-box-disabled' : ''}`}
+                >
+                  <div className="config-resource-box-title">
+                    <FormattedMessage id="resourceLimits" />
+                  </div>
+                  <Row gutter={12}>
+                    <Col span={12}>
+                      <ProFormText
+                        name={['resources', 'limits', 'cpu']}
+                        label={<FormattedMessage id="cpu" />}
+                        placeholder="e.g. 2"
+                        disabled={Boolean(clearResources)}
+                        rules={
+                          clearResources
+                            ? []
+                            : [{ validator: validateCPUQuantity }]
+                        }
+                      />
+                    </Col>
+                    <Col span={12}>
+                      <ProFormText
+                        name={['resources', 'limits', 'memory']}
+                        label={<FormattedMessage id="memory" />}
+                        placeholder="e.g. 2Gi"
+                        disabled={Boolean(clearResources)}
+                        rules={
+                          clearResources
+                            ? []
+                            : [{ validator: validateMemoryQuantity }]
+                        }
+                      />
+                    </Col>
+                  </Row>
+                </div>
+              </Col>
+            </Row>
+          )}
+        </ProFormDependency>
 
         <Row gutter={[16, 12]}>
           <Col xs={24} lg={12}>
@@ -266,7 +374,24 @@ const MountPodPatchForm: React.FC<{
                   <ProFormText
                     name={['key']}
                     placeholder="Key"
-                    rules={[{ validator: validateK8sKey }]}
+                    rules={[
+                      { validator: validateK8sKey },
+                      {
+                        validator: (_, value: string) => {
+                          if (isManagedAnnotationKey(value?.trim())) {
+                            return Promise.reject(
+                              new Error(
+                                intl.formatMessage(
+                                  { id: 'annotationManagedHint' },
+                                  { key: value.trim() },
+                                ),
+                              ),
+                            )
+                          }
+                          return Promise.resolve()
+                        },
+                      },
+                    ]}
                   />
                   <ProFormText name={['value']} placeholder="Value" />
                 </div>
@@ -384,7 +509,8 @@ const MountPodPatchForm: React.FC<{
                               </ProForm.Item>
                               <ProFormText
                                 name="sizeLimit"
-                                placeholder="Size Limit"
+                                placeholder="Size Limit (e.g. 1Gi)"
+                                rules={[{ validator: validateMemoryQuantity }]}
                               />
                             </>
                           )

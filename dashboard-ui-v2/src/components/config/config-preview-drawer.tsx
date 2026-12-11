@@ -87,6 +87,32 @@ function summarizeOriginSelector(
   return parts.join(' · ')
 }
 
+function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text)
+  }
+  return new Promise((resolve, reject) => {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    try {
+      const ok = document.execCommand('copy')
+      document.body.removeChild(textarea)
+      if (ok) {
+        resolve()
+      } else {
+        reject(new Error('Copy command failed'))
+      }
+    } catch (err) {
+      document.body.removeChild(textarea)
+      reject(err)
+    }
+  })
+}
+
 const ConfigPreviewDrawer: React.FC<{
   open: boolean
   onClose: () => void
@@ -94,8 +120,8 @@ const ConfigPreviewDrawer: React.FC<{
   isDraft: boolean
 }> = ({ open, onClose, configData, isDraft }) => {
   const intl = useIntl()
-  const { data: pvcData } = usePVCsBasicInfo()
-  const { data: nodes } = useNodes()
+  const { data: pvcData } = usePVCsBasicInfo(open)
+  const { data: nodes } = useNodes(open)
   const [previewState, previewActions] = useConfigPreview()
   const [selectedPVC, setSelectedPVC] = useState<string>()
   const [selectedNode, setSelectedNode] = useState<string>()
@@ -134,25 +160,28 @@ const ConfigPreviewDrawer: React.FC<{
 
     let cancelled = false
     setErrorMsg(undefined)
-    previewActions
-      .execute({
-        configYaml: configData ?? '',
-        pvcNamespace,
-        pvcName,
-        nodeName: selectedNode || '',
-      })
-      .then((res) => {
-        if (!cancelled) setResult(res)
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setResult(null)
-          setErrorMsg((err as Error).message || String(err))
-        }
-      })
+    const timer = window.setTimeout(() => {
+      previewActions
+        .execute({
+          configYaml: configData ?? '',
+          pvcNamespace,
+          pvcName,
+          nodeName: selectedNode || '',
+        })
+        .then((res) => {
+          if (!cancelled) setResult(res)
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setResult(null)
+            setErrorMsg((err as Error).message || String(err))
+          }
+        })
+    }, 200)
 
     return () => {
       cancelled = true
+      window.clearTimeout(timer)
     }
   }, [open, selectedPVC, selectedNode, configData, previewActions])
 
@@ -390,11 +419,15 @@ const ConfigPreviewDrawer: React.FC<{
                     size="small"
                     icon={<CopyOutlined />}
                     onClick={() => {
-                      navigator.clipboard
-                        .writeText(result.effectiveYaml)
+                      copyText(result.effectiveYaml)
                         .then(() => {
                           void message.success(
                             intl.formatMessage({ id: 'copied' }),
+                          )
+                        })
+                        .catch(() => {
+                          void message.error(
+                            intl.formatMessage({ id: 'copyFailed' }),
                           )
                         })
                     }}

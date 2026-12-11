@@ -111,6 +111,12 @@ export type KeyValueRequirement = {
   values?: KeyValue[]
 }
 
+export const DELETE_DELAY_ANNOTATION = 'juicefs-delete-delay'
+export const CLEAN_CACHE_ANNOTATION = 'juicefs-clean-cache'
+
+export const isManagedAnnotationKey = (key?: string): boolean =>
+  key === DELETE_DELAY_ANNOTATION || key === CLEAN_CACHE_ANNOTATION
+
 export type MountPatch = {
   ceMountImage?: string
   eeMountImage?: string
@@ -119,6 +125,8 @@ export type MountPatch = {
   annotations?: KeyValue[]
   hostNetwork?: TriState
   hostPID?: TriState
+  deleteDelay?: string
+  cleanCache?: TriState
   imagePullPolicy?: string
   dnsPolicy?: string
   livenessProbe?: Probe
@@ -126,6 +134,7 @@ export type MountPatch = {
   startupProbe?: Probe
   lifecycle?: Lifecycle
   resources?: resource
+  clearResources?: boolean
   terminationGracePeriodSeconds?: number
   volumes?: Volume[]
   volumeDevices?: VolumeDevice[]
@@ -316,7 +325,7 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
     if (input.matchExpressions) {
       output.matchExpressions = input.matchExpressions.map((expr) => ({
         ...expr,
-        values: expr.values ? [...expr.values] : undefined,
+        ...(expr.values ? { values: [...expr.values] } : {}),
       }))
     }
     if (input.matchName) {
@@ -341,6 +350,30 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
     return {}
   }
 
+  const splitAnnotations = (input?: { [name: string]: string }) => {
+    let deleteDelay: string | undefined
+    let cleanCache: TriState = 'default'
+    const rest: KeyValue[] = []
+    if (input) {
+      for (const key in input) {
+        const value = input[key]
+        if (key === DELETE_DELAY_ANNOTATION && value) {
+          deleteDelay = value
+          continue
+        }
+        if (
+          key === CLEAN_CACHE_ANNOTATION &&
+          (value === 'true' || value === 'false')
+        ) {
+          cleanCache = value === 'true' ? 'on' : 'off'
+          continue
+        }
+        rest.push({ key, value })
+      }
+    }
+    return { deleteDelay, cleanCache, annotations: rest }
+  }
+
   return {
     _origin: originConfig,
     enableNodeSelector: originConfig.enableNodeSelector,
@@ -357,32 +390,41 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
     enableLazyUmountTarget: toTriState(originConfig.enableLazyUmountTarget),
     mountPodPatches: originConfig.mountPodPatch
       ? originConfig.mountPodPatch.map((patch) => {
+          const { deleteDelay, cleanCache, annotations } = splitAnnotations(
+            patch.annotations,
+          )
           return {
             ...patch,
             _origin: patch,
             pvcSelector: convertPVCSelector(patch.pvcSelector),
             hostNetwork: toTriState(patch.hostNetwork),
             hostPID: toTriState(patch.hostPID),
+            deleteDelay,
+            cleanCache,
             labels: convertMap(patch.labels),
-            annotations: convertMap(patch.annotations),
+            annotations,
             mountOptions: convertOptions(patch.mountOptions),
             env: convertEnvs(patch.env),
-            resources: patch.resources
-              ? {
-                  requests: patch.resources.requests
-                    ? {
-                        cpu: patch.resources.requests['cpu'],
-                        memory: patch.resources.requests['memory'],
-                      }
-                    : undefined,
-                  limits: patch.resources.limits
-                    ? {
-                        cpu: patch.resources.limits['cpu'],
-                        memory: patch.resources.limits['memory'],
-                      }
-                    : undefined,
-                }
-              : undefined,
+            resources:
+              patch.resources && Object.keys(patch.resources).length > 0
+                ? {
+                    requests: patch.resources.requests
+                      ? {
+                          cpu: patch.resources.requests['cpu'],
+                          memory: patch.resources.requests['memory'],
+                        }
+                      : undefined,
+                    limits: patch.resources.limits
+                      ? {
+                          cpu: patch.resources.limits['cpu'],
+                          memory: patch.resources.limits['memory'],
+                        }
+                      : undefined,
+                  }
+                : undefined,
+            clearResources:
+              patch.resources !== undefined &&
+              Object.keys(patch.resources).length === 0,
             cacheDirs: convertCacheDir(patch.cacheDirs),
           }
         })
@@ -439,7 +481,11 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
   const convertResources = (
     input?: resource,
     origin?: ResourceRequirements,
+    clearResources?: boolean,
   ): ResourceRequirements | undefined => {
+    if (clearResources === true) {
+      return {}
+    }
     if (!input && !origin) {
       return undefined
     }
@@ -453,8 +499,11 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
     if (Object.keys(output).length > 0) {
       return output
     }
-    // Preserve an explicitly empty `resources: {}` patch, which clears
-    // resource requirements inherited from earlier matching patches.
+    if (clearResources === false) {
+      return undefined
+    }
+    // Preserve an explicitly empty `resources: {}` patch when clearResources
+    // was not explicitly toggled off.
     return isExplicitEmptyObject(origin) ? {} : undefined
   }
 
@@ -613,6 +662,49 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
     return isExplicitEmptyArray(origin) ? [] : undefined
   }
 
+  const convertAnnotations = (
+    input?: KeyValue[],
+    origin?: { [name: string]: string },
+    deleteDelay?: string,
+    cleanCache?: TriState,
+  ): { [name: string]: string } | undefined => {
+    const custom: { [key: string]: string } = {}
+    ;(input ?? []).forEach((item) => {
+      if (item?.key) {
+        custom[item.key] = item.value ?? ''
+      }
+    })
+
+    const managed: { [key: string]: string } = {}
+    const trimmedDelay = deleteDelay?.trim()
+    if (trimmedDelay) {
+      managed[DELETE_DELAY_ANNOTATION] = trimmedDelay
+    }
+    if (cleanCache === 'on') {
+      managed[CLEAN_CACHE_ANNOTATION] = 'true'
+    } else if (cleanCache === 'off') {
+      managed[CLEAN_CACHE_ANNOTATION] = 'false'
+    }
+
+    const merged: { [key: string]: string } = { ...custom, ...managed }
+    const output: { [key: string]: string } = {}
+    for (const k of Object.keys(origin ?? {})) {
+      if (k in merged) {
+        output[k] = merged[k]
+      }
+    }
+    for (const [k, v] of Object.entries(merged)) {
+      if (!(k in output)) {
+        output[k] = v
+      }
+    }
+
+    if (Object.keys(output).length > 0) {
+      return output
+    }
+    return isExplicitEmptyObject(origin) ? {} : undefined
+  }
+
   const rawPatches = config.mountPodPatches?.map((rawPatch) => {
     const patch = rawPatch ?? {}
     const origin = patch._origin
@@ -622,13 +714,22 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
       eeMountImage: patch.eeMountImage || undefined,
       imagePullPolicy: patch.imagePullPolicy || undefined,
       labels: convertKeyValue(patch.labels, origin?.labels),
-      annotations: convertKeyValue(patch.annotations, origin?.annotations),
+      annotations: convertAnnotations(
+        patch.annotations,
+        origin?.annotations,
+        patch.deleteDelay,
+        patch.cleanCache,
+      ),
       mountOptions: convertMountOptions(
         patch.mountOptions,
         origin?.mountOptions,
       ),
       env: convertEnvs(patch.env, origin?.env),
-      resources: convertResources(patch.resources, origin?.resources),
+      resources: convertResources(
+        patch.resources,
+        origin?.resources,
+        patch.clearResources,
+      ),
       hostNetwork: fromTriState(patch.hostNetwork),
       hostPID: fromTriState(patch.hostPID),
       dnsPolicy: patch.dnsPolicy || undefined,

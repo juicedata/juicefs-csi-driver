@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/singleflight"
 	"k8s.io/klog/v2"
 )
 
@@ -35,13 +36,17 @@ const (
 	dockerHubMountRepo    = "juicedata/mount"
 	dockerHubTagsBaseURL  = "https://hub.docker.com/v2/repositories/" + dockerHubMountRepo + "/tags"
 	imageTagCacheTTL      = 5 * time.Minute
+	imageTagFailCacheTTL  = 30 * time.Second
 	imageTagCacheMaxItems = 128
 	dockerHubTimeout      = 5 * time.Second
 	defaultImageTagLimit  = 30
 	maxImageTagLimit      = 100
 )
 
-var imageLog = klog.NewKlogr().WithName("images")
+var (
+	imageLog                   = klog.NewKlogr().WithName("images")
+	defaultDockerHubHTTPClient = &http.Client{Timeout: dockerHubTimeout}
+)
 
 type MountImageTag struct {
 	Name        string `json:"name"`
@@ -57,12 +62,14 @@ type MountImageTagsResponse struct {
 
 type imageTagCacheEntry struct {
 	tags      []MountImageTag
+	err       error
 	expiresAt time.Time
 }
 
 type imageTagCache struct {
 	mu         sync.Mutex
 	entries    map[string]imageTagCacheEntry
+	sf         singleflight.Group
 	baseURL    string
 	httpClient *http.Client
 }
@@ -74,21 +81,21 @@ type dockerHubTagsPayload struct {
 	} `json:"results"`
 }
 
-func (c *imageTagCache) get(key string) ([]MountImageTag, bool) {
+func (c *imageTagCache) get(key string) ([]MountImageTag, error, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	entry, ok := c.entries[key]
 	if !ok || time.Now().After(entry.expiresAt) {
 		delete(c.entries, key)
-		return nil, false
+		return nil, nil, false
 	}
-	return entry.tags, true
+	return entry.tags, entry.err, true
 }
 
-func (c *imageTagCache) set(key string, tags []MountImageTag) {
+func (c *imageTagCache) set(key string, tags []MountImageTag, err error, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -107,7 +114,8 @@ func (c *imageTagCache) set(key string, tags []MountImageTag) {
 	}
 	c.entries[key] = imageTagCacheEntry{
 		tags:      tags,
-		expiresAt: now.Add(imageTagCacheTTL),
+		err:       err,
+		expiresAt: now.Add(ttl),
 	}
 }
 
@@ -118,10 +126,29 @@ func (c *imageTagCache) fetch(ctx context.Context, edition, query string, limit 
 		limit = maxImageTagLimit
 	}
 	cacheKey := fmt.Sprintf("%s|%s|%d", edition, strings.ToLower(query), limit)
-	if cached, ok := c.get(cacheKey); ok {
-		return cached, nil
+	if cached, cachedErr, ok := c.get(cacheKey); ok {
+		return cached, cachedErr
 	}
 
+	val, err, _ := c.sf.Do(cacheKey, func() (any, error) {
+		if cached, cachedErr, ok := c.get(cacheKey); ok {
+			return cached, cachedErr
+		}
+		tags, fetchErr := c.fetchUpstream(context.WithoutCancel(ctx), edition, query, limit)
+		if fetchErr != nil {
+			c.set(cacheKey, nil, fetchErr, imageTagFailCacheTTL)
+			return nil, fetchErr
+		}
+		c.set(cacheKey, tags, nil, imageTagCacheTTL)
+		return tags, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return val.([]MountImageTag), nil
+}
+
+func (c *imageTagCache) fetchUpstream(ctx context.Context, edition, query string, limit int) ([]MountImageTag, error) {
 	baseURL := c.baseURL
 	if baseURL == "" {
 		baseURL = dockerHubTagsBaseURL
@@ -155,7 +182,7 @@ func (c *imageTagCache) fetch(ctx context.Context, edition, query string, limit 
 
 	client := c.httpClient
 	if client == nil {
-		client = &http.Client{Timeout: dockerHubTimeout}
+		client = defaultDockerHubHTTPClient
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -204,7 +231,6 @@ func (c *imageTagCache) fetch(ctx context.Context, edition, query string, limit 
 		}
 	}
 
-	c.set(cacheKey, tags)
 	return tags, nil
 }
 
