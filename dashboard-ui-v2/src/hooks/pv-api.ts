@@ -114,6 +114,10 @@ export function usePVCWithUniqueId(uniqueId?: string) {
   return useSWR<PVC>(uniqueId ? `/api/v1/pvcs/uniqueids/${uniqueId}` : ``)
 }
 
+export function useSCsBasic() {
+  return useSWR<string[]>(`/api/v1/storageclasses/basic`)
+}
+
 export function usePVCsBasicInfo() {
   return useSWR<{ pvcs: PVCBasicInfo[] }>(`/api/v1/pvcs/basic`)
 }

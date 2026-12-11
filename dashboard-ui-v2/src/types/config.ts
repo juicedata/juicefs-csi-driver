@@ -18,6 +18,7 @@ import {
   EnvVar,
   Lifecycle,
   Probe,
+  ResourceRequirements,
   Volume,
   VolumeDevice,
   VolumeMount,
@@ -27,16 +28,74 @@ import { LabelSelectorRequirement } from 'kubernetes-types/meta/v1'
 import {
   MountPatchCacheDir,
   OriginConfig,
+  OriginMountPodPatch,
   OriginPVCSelector,
 } from '@/types/k8s.ts'
 
+// TriState models an optional (*bool) switch in the global config: 'default'
+// means the key is omitted and the CSI driver falls back to its built-in default.
+export type TriState = 'default' | 'on' | 'off'
+
+export type GlobalSwitchKey =
+  | 'enableNodeSelector'
+  | 'enableKubeletListMountPod'
+  | 'enableNativeSidecar'
+  | 'enableSetQuota'
+  | 'enableControllerSetQuota'
+  | 'enableAutoRemoveRequestResources'
+  | 'enableAutoAbortStuckMountPod'
+  | 'enableLazyUmountTarget'
+
+export type GlobalSwitch = {
+  key: GlobalSwitchKey
+  // true for *bool fields in pkg/config.Config, which support "unset"
+  optional: boolean
+  // locale id describing what "default" resolves to; only for optional switches
+  defaultDesc?: string
+}
+
+// Keep in sync with pkg/config.Config.
+export const globalSwitches: GlobalSwitch[] = [
+  { key: 'enableNodeSelector', optional: false },
+  { key: 'enableKubeletListMountPod', optional: false },
+  {
+    key: 'enableNativeSidecar',
+    optional: true,
+    defaultDesc: 'defaultNativeSidecar',
+  },
+  { key: 'enableSetQuota', optional: true, defaultDesc: 'defaultOn' },
+  { key: 'enableControllerSetQuota', optional: true, defaultDesc: 'defaultOn' },
+  {
+    key: 'enableAutoRemoveRequestResources',
+    optional: true,
+    defaultDesc: 'defaultOn',
+  },
+  {
+    key: 'enableAutoAbortStuckMountPod',
+    optional: true,
+    defaultDesc: 'defaultOn',
+  },
+  { key: 'enableLazyUmountTarget', optional: true, defaultDesc: 'defaultOn' },
+]
+
 export type Config = {
   enableNodeSelector?: boolean
+  enableKubeletListMountPod?: boolean
+  enableNativeSidecar?: TriState
+  enableSetQuota?: TriState
+  enableControllerSetQuota?: TriState
+  enableAutoRemoveRequestResources?: TriState
+  enableAutoAbortStuckMountPod?: TriState
+  enableLazyUmountTarget?: TriState
   mountPodPatches?: mountPodPatch[]
+  // the parsed config this form state was built from, used to keep fields
+  // (and key order) that the form does not manage when converting back
+  _origin?: OriginConfig
 }
 
 export type mountPodPatch = {
   pvcSelector?: pvcSelector
+  _origin?: OriginMountPodPatch
 } & MountPatch
 
 export type pvcSelector = {
@@ -60,6 +119,8 @@ export type MountPatch = {
   annotations?: KeyValue[]
   hostNetwork?: boolean
   hostPID?: boolean
+  imagePullPolicy?: string
+  dnsPolicy?: string
   livenessProbe?: Probe
   readinessProbe?: Probe
   startupProbe?: Probe
@@ -88,6 +149,67 @@ export type KeyValue = {
   key: string
   value: string
 }
+
+// Top-level keys of config.yaml edited by the form.
+const managedConfigKeys = [
+  ...globalSwitches.map((s) => s.key),
+  'mountPodPatch',
+] as const
+
+// Keys of a mountPodPatch entry edited by the form. Everything else (volumes,
+// probes, nodeSelector, dnsConfig, initContainers, ...) is carried over as is.
+const managedPatchKeys = [
+  'pvcSelector',
+  'ceMountImage',
+  'eeMountImage',
+  'imagePullPolicy',
+  'labels',
+  'annotations',
+  'mountOptions',
+  'env',
+  'resources',
+  'hostNetwork',
+  'hostPID',
+  'dnsPolicy',
+  'terminationGracePeriodSeconds',
+  'cacheDirs',
+] as const
+
+const managedPVCSelectorKeys = [
+  'matchName',
+  'matchStorageClassName',
+  'matchLabels',
+] as const
+
+// mergeWithOrigin returns `origin` with the `managed` keys replaced by the
+// values from `values`. Unmanaged keys and the original key order are kept so
+// that editing in the form never drops config it cannot render. Keys whose
+// value is undefined are removed.
+export const mergeWithOrigin = <T extends object>(
+  origin: object | undefined,
+  managed: readonly string[],
+  values: object,
+): T => {
+  const src = (origin ?? {}) as Record<string, unknown>
+  const vals = values as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const k of Object.keys(src)) {
+    out[k] = managed.includes(k) ? vals[k] : src[k]
+  }
+  for (const k of managed) {
+    if (!(k in out)) out[k] = vals[k]
+  }
+  for (const k of Object.keys(out)) {
+    if (out[k] === undefined) delete out[k]
+  }
+  return out as T
+}
+
+export const toTriState = (v?: boolean): TriState =>
+  v === undefined || v === null ? 'default' : v ? 'on' : 'off'
+
+export const fromTriState = (v?: TriState): boolean | undefined =>
+  v === 'on' ? true : v === 'off' ? false : undefined
 
 export const ToConfig = (originConfig: OriginConfig): Config => {
   const convertMap = (input?: {
@@ -145,7 +267,24 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
         } else if (env.valueFrom?.fieldRef) {
           valueType = 'fieldRef'
         }
-        output.push({ ...env, valueType })
+        output.push({
+          ...env,
+          valueFrom: env.valueFrom
+            ? {
+                ...env.valueFrom,
+                configMapKeyRef: env.valueFrom.configMapKeyRef
+                  ? { ...env.valueFrom.configMapKeyRef }
+                  : undefined,
+                secretKeyRef: env.valueFrom.secretKeyRef
+                  ? { ...env.valueFrom.secretKeyRef }
+                  : undefined,
+                fieldRef: env.valueFrom.fieldRef
+                  ? { ...env.valueFrom.fieldRef }
+                  : undefined,
+              }
+            : undefined,
+          valueType,
+        })
       }
     })
 
@@ -181,7 +320,7 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
     if (!input) {
       return []
     }
-    return input
+    return input.map((item) => ({ ...item }))
   }
 
   if (!originConfig) {
@@ -189,11 +328,24 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
   }
 
   return {
+    _origin: originConfig,
     enableNodeSelector: originConfig.enableNodeSelector,
+    enableKubeletListMountPod: originConfig.enableKubeletListMountPod,
+    enableNativeSidecar: toTriState(originConfig.enableNativeSidecar),
+    enableSetQuota: toTriState(originConfig.enableSetQuota),
+    enableControllerSetQuota: toTriState(originConfig.enableControllerSetQuota),
+    enableAutoRemoveRequestResources: toTriState(
+      originConfig.enableAutoRemoveRequestResources,
+    ),
+    enableAutoAbortStuckMountPod: toTriState(
+      originConfig.enableAutoAbortStuckMountPod,
+    ),
+    enableLazyUmountTarget: toTriState(originConfig.enableLazyUmountTarget),
     mountPodPatches: originConfig.mountPodPatch
       ? originConfig.mountPodPatch?.map((patch) => {
           return {
             ...patch,
+            _origin: patch,
             pvcSelector: convertPVCSelector(patch.pvcSelector),
             labels: convertMap(patch.labels),
             annotations: convertMap(patch.annotations),
@@ -223,25 +375,62 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
 }
 
 export const ToOriginConfig = (config: Config): OriginConfig => {
-  const convertResource = (input?: {
-    cpu?: string
-    memory?: string
-  }): { [key: string]: Quantity } | undefined => {
-    if (!input) {
+  const convertResource = (
+    input?: {
+      cpu?: string
+      memory?: string
+    },
+    origin?: { [key: string]: Quantity },
+  ): { [key: string]: Quantity } | undefined => {
+    if (!input && !origin) {
       return undefined
     }
 
+    // keep resources the form does not edit (e.g. ephemeral-storage) and
+    // their order
     const output: { [key: string]: Quantity } = {}
-
-    if (input.cpu) {
-      output['cpu'] = input.cpu
+    const edited: { [key: string]: string | undefined } = {
+      cpu: input?.cpu || undefined,
+      memory: input?.memory || undefined,
+    }
+    for (const [k, v] of Object.entries(origin ?? {})) {
+      if (k in edited) {
+        if (edited[k]) output[k] = edited[k]!
+      } else {
+        output[k] = v
+      }
+    }
+    for (const [k, v] of Object.entries(edited)) {
+      if (v && !(k in output)) output[k] = v
     }
 
-    if (input.memory) {
-      output['memory'] = input.memory
-    }
+    return Object.keys(output).length > 0 ? output : undefined
+  }
 
-    return output
+  const convertResources = (
+    input?: resource,
+    origin?: ResourceRequirements,
+  ): ResourceRequirements | undefined => {
+    if (!input && !origin) {
+      return undefined
+    }
+    const output: ResourceRequirements = {
+      ...origin,
+      requests: convertResource(input?.requests, origin?.requests),
+      limits: convertResource(input?.limits, origin?.limits),
+    }
+    if (!output.requests) delete output.requests
+    if (!output.limits) delete output.limits
+    return Object.keys(output).length > 0 ? output : undefined
+  }
+
+  const convertBoolSwitch = (
+    value?: boolean,
+    originValue?: boolean,
+  ): boolean | undefined => {
+    if (value) return true
+    if (value === false && originValue === false) return false
+    return undefined
   }
 
   const convertMountOptions = (input?: KeyValue[]): string[] | undefined => {
@@ -295,30 +484,18 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
 
   const convertPVCSelector = (
     input?: pvcSelector,
+    origin?: OriginPVCSelector,
   ): OriginPVCSelector | undefined => {
-    if (!input) {
-      return undefined
-    }
-
-    const output: OriginPVCSelector = {}
-    let noMatch = true
-    if (input.matchLabels) {
-      output.matchLabels = convertKeyValue(input.matchLabels)
-      noMatch = output.matchLabels === undefined
-    }
-    if (input.matchExpressions) {
-      output.matchExpressions = input.matchExpressions
-      noMatch = output.matchExpressions === undefined
-    }
-    if (input.matchName) {
-      output.matchName = input.matchName
-      noMatch = false
-    }
-    if (input.matchStorageClassName) {
-      output.matchStorageClassName = input.matchStorageClassName
-      noMatch = false
-    }
-    return noMatch ? undefined : output
+    const output = mergeWithOrigin<OriginPVCSelector>(
+      origin,
+      managedPVCSelectorKeys,
+      {
+        matchName: input?.matchName || undefined,
+        matchStorageClassName: input?.matchStorageClassName || undefined,
+        matchLabels: convertKeyValue(input?.matchLabels),
+      },
+    )
+    return Object.keys(output).length > 0 ? output : undefined
   }
 
   const convertCacheDir = (
@@ -330,26 +507,57 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
     return Object.keys(input).length > 0 ? input : undefined
   }
 
-  return {
-    enableNodeSelector: config.enableNodeSelector,
-    mountPodPatch: config.mountPodPatches
-      ? config.mountPodPatches?.map((patch) => {
-          return {
-            ...patch,
-            pvcSelector: convertPVCSelector(patch.pvcSelector),
-            labels: convertKeyValue(patch.labels),
-            annotations: convertKeyValue(patch.annotations),
-            mountOptions: convertMountOptions(patch.mountOptions),
-            env: convertEnvs(patch.env),
-            resources: patch.resources
-              ? {
-                  requests: convertResource(patch.resources.requests),
-                  limits: convertResource(patch.resources.limits),
-                }
-              : undefined,
-            cacheDirs: convertCacheDir(patch.cacheDirs),
-          }
-        })
-      : undefined,
+  const patches = config.mountPodPatches?.map((rawPatch) => {
+    const patch = rawPatch ?? {}
+    const origin = patch._origin
+    return mergeWithOrigin<OriginMountPodPatch>(origin, managedPatchKeys, {
+      pvcSelector: convertPVCSelector(patch.pvcSelector, origin?.pvcSelector),
+      ceMountImage: patch.ceMountImage || undefined,
+      eeMountImage: patch.eeMountImage || undefined,
+      imagePullPolicy: patch.imagePullPolicy || undefined,
+      labels: convertKeyValue(patch.labels),
+      annotations: convertKeyValue(patch.annotations),
+      mountOptions: convertMountOptions(patch.mountOptions),
+      env: convertEnvs(patch.env),
+      resources: convertResources(patch.resources, origin?.resources),
+      hostNetwork: convertBoolSwitch(patch.hostNetwork, origin?.hostNetwork),
+      hostPID: convertBoolSwitch(patch.hostPID, origin?.hostPID),
+      dnsPolicy: patch.dnsPolicy || undefined,
+      terminationGracePeriodSeconds:
+        patch.terminationGracePeriodSeconds ?? undefined,
+      cacheDirs: convertCacheDir(patch.cacheDirs),
+    })
+  })
+
+  const output = mergeWithOrigin<OriginConfig>(
+    config._origin,
+    managedConfigKeys,
+    {
+      enableNodeSelector: convertBoolSwitch(
+        config.enableNodeSelector,
+        config._origin?.enableNodeSelector,
+      ),
+      enableKubeletListMountPod: convertBoolSwitch(
+        config.enableKubeletListMountPod,
+        config._origin?.enableKubeletListMountPod,
+      ),
+      enableNativeSidecar: fromTriState(config.enableNativeSidecar),
+      enableSetQuota: fromTriState(config.enableSetQuota),
+      enableControllerSetQuota: fromTriState(config.enableControllerSetQuota),
+      enableAutoRemoveRequestResources: fromTriState(
+        config.enableAutoRemoveRequestResources,
+      ),
+      enableAutoAbortStuckMountPod: fromTriState(
+        config.enableAutoAbortStuckMountPod,
+      ),
+      enableLazyUmountTarget: fromTriState(config.enableLazyUmountTarget),
+      mountPodPatch: patches,
+    },
+  )
+  // keep the (long) patch list after the switches for readability
+  if (output.mountPodPatch) {
+    const { mountPodPatch, ...rest } = output
+    return { ...rest, mountPodPatch }
   }
+  return output
 }

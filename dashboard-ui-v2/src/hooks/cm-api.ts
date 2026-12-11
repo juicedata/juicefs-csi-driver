@@ -2,7 +2,13 @@ import { useAsync } from '@react-hookz/web'
 import { ConfigMap } from 'kubernetes-types/core/v1'
 import useSWR from 'swr'
 
-import { PodDiffConfig, PVCWithPod } from '@/types/k8s.ts'
+import {
+  OriginMountPodPatch,
+  OriginPVCSelector,
+  PodDiffConfig,
+  PVCBasicInfo,
+  PVCWithPod,
+} from '@/types/k8s.ts'
 import { apiFetch } from '@/utils'
 
 export function useConfig() {
@@ -33,6 +39,88 @@ export function useUpdateConfig() {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(config),
+    })
+  })
+}
+
+export type MountImageTag = {
+  name: string
+  image: string
+  lastUpdated?: string
+}
+
+export type MountImageTagsResponse = {
+  repository: string
+  tags: MountImageTag[]
+  unavailable?: boolean
+}
+
+export function useMountImageTags(
+  edition: 'ce' | 'ee',
+  query: string,
+  enabled: boolean,
+) {
+  const params = new URLSearchParams({ edition })
+  if (query) {
+    params.set('q', query)
+  }
+  return useSWR<MountImageTagsResponse>(
+    enabled ? `/api/v1/images/mount-tags?${params.toString()}` : null,
+    {
+      revalidateOnFocus: false,
+      shouldRetryOnError: false,
+      keepPreviousData: true,
+      onError: () => {},
+    },
+  )
+}
+
+export type ConfigPreviewRequest = {
+  configYaml?: string
+  pvcNamespace: string
+  pvcName: string
+  nodeName?: string
+}
+
+export type MatchedPatchInfo = {
+  index: number
+  pvcSelector?: OriginPVCSelector
+  nodeSelector?: {
+    matchLabels?: { [key: string]: string }
+    matchExpressions?: Array<{ key: string; operator: string; values?: string[] }>
+  }
+  fields?: string[]
+}
+
+export type FieldSource = {
+  field: string
+  patchIndex: number
+  overridden?: number[]
+  mode: 'replace' | 'merge' | 'append'
+}
+
+export type ConfigPreviewResponse = {
+  pvc: PVCBasicInfo
+  storageClass?: string
+  pvcLabels?: { [key: string]: string }
+  nodeName?: string
+  nodeLabels?: { [key: string]: string }
+  totalPatches: number
+  matchedPatches: MatchedPatchInfo[]
+  skippedByNode?: number[]
+  effectivePatch: OriginMountPodPatch
+  effectiveYaml: string
+  fieldSources: FieldSource[]
+}
+
+export function useConfigPreview() {
+  return useAsync(async (req: ConfigPreviewRequest) => {
+    return apiFetch<ConfigPreviewResponse>('/api/v1/config/preview', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(req),
     })
   })
 }
