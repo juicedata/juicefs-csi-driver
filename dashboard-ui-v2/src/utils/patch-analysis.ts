@@ -14,11 +14,25 @@
  * limitations under the License.
  */
 
-import { LabelSelector } from 'kubernetes-types/meta/v1'
+import { LabelSelector, LabelSelectorRequirement } from 'kubernetes-types/meta/v1'
 
 import { mountPodPatch, pvcSelector } from '@/types/config.ts'
 
 export type SelectorMode = 'all' | 'sc' | 'pvc' | 'labels' | 'combined'
+
+export function formatMatchExpressions(
+  exprs?: LabelSelectorRequirement[],
+): string {
+  if (!exprs || exprs.length === 0) return ''
+  return exprs
+    .map((e) => {
+      if (e.values && e.values.length > 0) {
+        return `${e.key} ${e.operator} (${e.values.join(', ')})`
+      }
+      return `${e.key} ${e.operator}`
+    })
+    .join(', ')
+}
 
 export function getPatchNodeSelector(
   patch?: mountPodPatch,
@@ -60,9 +74,16 @@ function getReplaceFields(patch?: mountPodPatch): string[] {
   if (patch.eeMountImage) fields.push('eeMountImage')
   if (patch.imagePullPolicy) fields.push('imagePullPolicy')
   if (patch.dnsPolicy) fields.push('dnsPolicy')
-  if (patch.hostNetwork !== undefined) fields.push('hostNetwork')
-  if (patch.hostPID !== undefined) fields.push('hostPID')
-  if (patch.terminationGracePeriodSeconds !== undefined && patch.terminationGracePeriodSeconds !== null) {
+  if (patch.hostNetwork === 'on' || patch.hostNetwork === 'off') {
+    fields.push('hostNetwork')
+  }
+  if (patch.hostPID === 'on' || patch.hostPID === 'off') {
+    fields.push('hostPID')
+  }
+  if (
+    patch.terminationGracePeriodSeconds !== undefined &&
+    patch.terminationGracePeriodSeconds !== null
+  ) {
     fields.push('terminationGracePeriodSeconds')
   }
   if (
@@ -70,13 +91,30 @@ function getReplaceFields(patch?: mountPodPatch): string[] {
     patch.resources?.requests?.memory ||
     patch.resources?.limits?.cpu ||
     patch.resources?.limits?.memory ||
-    patch._origin?.resources
+    patch._origin?.resources !== undefined
   ) {
     fields.push('resources')
   }
-  if (patch.mountOptions?.some((o) => o?.value)) fields.push('mountOptions')
-  if (patch.env?.some((e) => e?.name)) fields.push('env')
-  if (patch.cacheDirs?.length) fields.push('cacheDirs')
+  if (
+    patch.mountOptions?.some((o) => o?.value) ||
+    (Array.isArray(patch._origin?.mountOptions) &&
+      patch._origin.mountOptions.length === 0)
+  ) {
+    fields.push('mountOptions')
+  }
+  if (
+    patch.env?.some((e) => e?.name) ||
+    (Array.isArray(patch._origin?.env) && patch._origin.env.length === 0)
+  ) {
+    fields.push('env')
+  }
+  if (
+    patch.cacheDirs?.length ||
+    (Array.isArray(patch._origin?.cacheDirs) &&
+      patch._origin.cacheDirs.length === 0)
+  ) {
+    fields.push('cacheDirs')
+  }
   return fields
 }
 

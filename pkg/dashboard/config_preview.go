@@ -26,6 +26,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/services/pvcs"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -75,15 +76,14 @@ func matchPatchNode(selector *metav1.LabelSelector, node *corev1.Node) bool {
 }
 
 func (api *API) listJuiceFSPVCs(ctx context.Context) ([]corev1.PersistentVolumeClaim, error) {
-	basic, err := api.pvcSvc.ListPVCsBasicInfo(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if basic == nil || len(basic.PVCs) == 0 {
-		return []corev1.PersistentVolumeClaim{}, nil
-	}
-
 	if api.enableManager {
+		basic, err := api.pvcSvc.ListPVCsBasicInfo(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if basic == nil || len(basic.PVCs) == 0 {
+			return []corev1.PersistentVolumeClaim{}, nil
+		}
 		result := make([]corev1.PersistentVolumeClaim, 0, len(basic.PVCs))
 		for _, item := range basic.PVCs {
 			var pvc corev1.PersistentVolumeClaim
@@ -97,28 +97,57 @@ func (api *API) listJuiceFSPVCs(ctx context.Context) ([]corev1.PersistentVolumeC
 		return result, nil
 	}
 
-	wanted := make(map[types.NamespacedName]struct{}, len(basic.PVCs))
-	for _, item := range basic.PVCs {
-		wanted[types.NamespacedName{Namespace: item.Namespace, Name: item.Name}] = struct{}{}
+	var pvList corev1.PersistentVolumeList
+	if err := api.cachedReader.List(ctx, &pvList, &client.ListOptions{}); err != nil {
+		return nil, err
 	}
+	jfsPVs := make(map[string]struct{})
+	for _, pv := range pvList.Items {
+		if pv.Spec.CSI != nil && pv.Spec.CSI.Driver == config.DriverName {
+			jfsPVs[pv.Name] = struct{}{}
+		}
+	}
+
+	var scList storagev1.StorageClassList
+	if err := api.cachedReader.List(ctx, &scList, &client.ListOptions{}); err != nil {
+		return nil, err
+	}
+	jfsSCs := make(map[string]struct{})
+	for _, sc := range scList.Items {
+		if sc.Provisioner == config.DriverName {
+			jfsSCs[sc.Name] = struct{}{}
+		}
+	}
+
 	var all corev1.PersistentVolumeClaimList
 	if err := api.cachedReader.List(ctx, &all, &client.ListOptions{}); err != nil {
 		return nil, err
 	}
-	result := make([]corev1.PersistentVolumeClaim, 0, len(wanted))
+	result := make([]corev1.PersistentVolumeClaim, 0)
 	for _, pvc := range all.Items {
-		if _, ok := wanted[types.NamespacedName{Namespace: pvc.Namespace, Name: pvc.Name}]; ok {
-			result = append(result, pvc)
+		if pvc.DeletionTimestamp != nil {
+			continue
+		}
+		if pvc.Spec.VolumeName != "" {
+			if _, ok := jfsPVs[pvc.Spec.VolumeName]; ok {
+				result = append(result, pvc)
+				continue
+			}
+		}
+		if pvc.Spec.StorageClassName != nil && *pvc.Spec.StorageClassName != "" {
+			if _, ok := jfsSCs[*pvc.Spec.StorageClassName]; ok {
+				result = append(result, pvc)
+			}
 		}
 	}
 	return result, nil
 }
 
 type ConfigPreviewRequest struct {
-	ConfigYAML   string `json:"configYaml"`
-	PVCNamespace string `json:"pvcNamespace"`
-	PVCName      string `json:"pvcName"`
-	NodeName     string `json:"nodeName"`
+	ConfigYAML   *string `json:"configYaml,omitempty"`
+	PVCNamespace string  `json:"pvcNamespace"`
+	PVCName      string  `json:"pvcName"`
+	NodeName     string  `json:"nodeName"`
 }
 
 type MatchedPatchInfo struct {
@@ -129,10 +158,11 @@ type MatchedPatchInfo struct {
 }
 
 type FieldSource struct {
-	Field      string `json:"field"`
-	PatchIndex int    `json:"patchIndex"`
-	Overridden []int  `json:"overridden,omitempty"`
-	Mode       string `json:"mode"`
+	Field        string `json:"field"`
+	PatchIndex   int    `json:"patchIndex"`
+	Contributors []int  `json:"contributors,omitempty"`
+	Overridden   []int  `json:"overridden,omitempty"`
+	Mode         string `json:"mode"`
 }
 
 type ConfigPreviewResponse struct {
@@ -154,7 +184,7 @@ type patchFieldContribution struct {
 	mode  string // "replace" | "merge" | "append"
 }
 
-func collectPatchContributions(mp config.MountPodPatch) []patchFieldContribution {
+func collectPatchContributions(mp config.MountPodPatch, seenVolumes map[string]struct{}) []patchFieldContribution {
 	var out []patchFieldContribution
 	add := func(field, mode string) {
 		out = append(out, patchFieldContribution{field: field, mode: mode})
@@ -189,9 +219,6 @@ func collectPatchContributions(mp config.MountPodPatch) []patchFieldContribution
 	if mp.ReadinessProbe != nil {
 		add("readinessProbe", "replace")
 	}
-	if mp.StartupProbe != nil {
-		add("startupProbe", "replace")
-	}
 	if mp.Lifecycle != nil {
 		add("lifecycle", "replace")
 	}
@@ -224,14 +251,37 @@ func collectPatchContributions(mp config.MountPodPatch) []patchFieldContribution
 	if mp.TerminationGracePeriodSeconds != nil {
 		add("terminationGracePeriodSeconds", "replace")
 	}
-	if len(mp.Volumes) > 0 {
+	// Mirror pkg/config.(*MountPodPatch).merge volume dedup and vok semantics:
+	// internal volume names and already-defined volume names are ignored, and
+	// volumeMounts/volumeDevices only survive when their volume was added by
+	// this same patch.
+	vok := make(map[string]bool)
+	addedVolume := false
+	for _, v := range mp.Volumes {
+		if config.IsInterVolume(v.Name) {
+			continue
+		}
+		if _, exists := seenVolumes[v.Name]; exists {
+			continue
+		}
+		seenVolumes[v.Name] = struct{}{}
+		vok[v.Name] = true
+		addedVolume = true
+	}
+	if addedVolume {
 		add("volumes", "append")
 	}
-	if len(mp.VolumeMounts) > 0 {
-		add("volumeMounts", "append")
+	for _, vm := range mp.VolumeMounts {
+		if vok[vm.Name] {
+			add("volumeMounts", "append")
+			break
+		}
 	}
-	if len(mp.VolumeDevices) > 0 {
-		add("volumeDevices", "append")
+	for _, vd := range mp.VolumeDevices {
+		if vok[vd.Name] {
+			add("volumeDevices", "append")
+			break
+		}
 	}
 	if mp.InitContainers != nil {
 		add("initContainers", "replace")
@@ -269,6 +319,7 @@ func buildConfigPreview(cfg *config.Config, pvc *corev1.PersistentVolumeClaim, n
 	}
 
 	fieldIndex := make(map[string]int)
+	seenVolumes := make(map[string]struct{})
 	for i, mp := range cfg.MountPodPatch {
 		if !matchPatchPVC(mp.PVCSelector, pvc) {
 			continue
@@ -277,23 +328,29 @@ func buildConfigPreview(cfg *config.Config, pvc *corev1.PersistentVolumeClaim, n
 			resp.SkippedByNode = append(resp.SkippedByNode, i)
 			continue
 		}
-		contribs := collectPatchContributions(mp)
+		contribs := collectPatchContributions(mp, seenVolumes)
 		fieldNames := make([]string, 0, len(contribs))
 		for _, ct := range contribs {
 			fieldNames = append(fieldNames, ct.field)
 			if pos, exists := fieldIndex[ct.field]; exists {
 				prev := &resp.FieldSources[pos]
-				if ct.mode != "append" {
+				if ct.mode == "append" {
+					prev.Contributors = append(prev.Contributors, i)
+				} else {
 					prev.Overridden = append(prev.Overridden, prev.PatchIndex)
+					prev.PatchIndex = i
 				}
-				prev.PatchIndex = i
 			} else {
 				fieldIndex[ct.field] = len(resp.FieldSources)
-				resp.FieldSources = append(resp.FieldSources, FieldSource{
+				fs := FieldSource{
 					Field:      ct.field,
 					PatchIndex: i,
 					Mode:       ct.mode,
-				})
+				}
+				if ct.mode == "append" {
+					fs.Contributors = []int{i}
+				}
+				resp.FieldSources = append(resp.FieldSources, fs)
 			}
 		}
 		resp.MatchedPatches = append(resp.MatchedPatches, MatchedPatchInfo{
@@ -340,10 +397,12 @@ func (api *API) previewConfig() gin.HandlerFunc {
 		}
 
 		cfg := &config.Config{}
-		if strings.TrimSpace(req.ConfigYAML) != "" {
-			if err := cfg.Unmarshal([]byte(req.ConfigYAML)); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
+		if req.ConfigYAML != nil {
+			if strings.TrimSpace(*req.ConfigYAML) != "" {
+				if err := cfg.Unmarshal([]byte(*req.ConfigYAML)); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
 			}
 		} else {
 			if err := config.LoadFromConfigMap(c, api.client); err != nil {

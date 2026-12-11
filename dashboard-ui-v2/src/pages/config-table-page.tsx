@@ -40,6 +40,7 @@ import {
 } from '@/components/config/global-settings.tsx'
 import MountPodPatchDetail from '@/components/config/mount-pod-patch-detail.tsx'
 import MountPodPatchForm from '@/components/config/mount-pod-patch-form.tsx'
+import { useConfigPVCSelector } from '@/hooks/cm-api.ts'
 import {
   Config,
   mountPodPatch,
@@ -50,6 +51,7 @@ import {
 import { OriginConfig, PVCWithPod } from '@/types/k8s.ts'
 import {
   analyzePatchConflicts,
+  formatMatchExpressions,
   getPatchNodeSelector,
   PatchWarning,
 } from '@/utils/patch-analysis.ts'
@@ -80,6 +82,13 @@ const PatchSummaryTags: React.FC<{
           .filter((kv) => kv?.key || kv?.value)
           .map((kv) => `${kv.key}=${kv.value}`)
           .join(', ')}
+      </Tag>,
+    )
+  }
+  if (patch?.pvcSelector?.matchExpressions?.length) {
+    tags.push(
+      <Tag key="exprs" style={{ marginInlineEnd: 0 }}>
+        {formatMatchExpressions(patch.pvcSelector.matchExpressions)}
       </Tag>,
     )
   }
@@ -173,6 +182,64 @@ const ConfigTablePage: React.FC<{
   const formRef = useRef<ProFormInstance>()
   const listActionRef = useRef<FormListActionType>()
   const formConfigDataRef = useRef<string>()
+  const [, selectorActions] = useConfigPVCSelector()
+  const [draftPVCs, setDraftPVCs] = useState<PVCWithPod[][] | undefined>()
+  const initialDraftSigRef = useRef<string | null>(null)
+
+  const selectorConfigYaml = useMemo(() => {
+    const patches = config?.mountPodPatches
+    if (!patches || patches.length === 0) return ''
+    const origin = ToOriginConfig({ mountPodPatches: patches })
+    const minimalPatches = (origin.mountPodPatch ?? []).map((p) =>
+      p.pvcSelector ? { pvcSelector: p.pvcSelector } : {},
+    )
+    return YAML.stringify({ mountPodPatch: minimalPatches })
+  }, [config?.mountPodPatches])
+
+  useEffect(() => {
+    if (!edit) {
+      initialDraftSigRef.current = null
+      setDraftPVCs(undefined)
+      return
+    }
+    if (initialDraftSigRef.current === null) {
+      initialDraftSigRef.current = selectorConfigYaml
+      setDraftPVCs(pvcs)
+      return
+    }
+    if (selectorConfigYaml === initialDraftSigRef.current && pvcs) {
+      setDraftPVCs(pvcs)
+      return
+    }
+    if (!selectorConfigYaml) {
+      setDraftPVCs([])
+      return
+    }
+    setDraftPVCs(undefined)
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      selectorActions
+        .execute({
+          data: {
+            'config.yaml': selectorConfigYaml,
+          },
+        })
+        .then((res) => {
+          if (!cancelled) {
+            setDraftPVCs(res)
+          }
+        })
+        .catch(() => {
+          // Keep draft matches empty on transient selector errors
+        })
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [edit, selectorConfigYaml, pvcs, selectorActions])
+
+  const activePVCs = edit ? draftPVCs : pvcs
 
   const syncValuesToYaml = useCallback(
     (allValues: Config) => {
@@ -317,7 +384,7 @@ const ConfigTablePage: React.FC<{
         <Tag color="blue" style={{ marginInlineEnd: 0, fontWeight: 600 }}>
           #{index + 1}
         </Tag>
-        {PvcPop(index, pvcs)}
+        {PvcPop(index, activePVCs)}
         <PatchSummaryTags patch={patch} pvcs={matched} />
         {itemWarnings && itemWarnings.length > 0 && (
           <Tooltip title={itemWarnings.join('；')}>
@@ -339,8 +406,12 @@ const ConfigTablePage: React.FC<{
       {edit ? (
         <ProForm
           submitter={false}
+          preserve={true}
           onValuesChange={(_, allValues) => {
-            syncValuesToYaml(allValues)
+            const fullValues =
+              (formRef.current?.getFieldsValue(true) as Config | undefined) ??
+              allValues
+            syncValuesToYaml(fullValues)
           }}
           formRef={formRef}
           layout="vertical"
@@ -359,6 +430,10 @@ const ConfigTablePage: React.FC<{
           <ProFormList
             name="mountPodPatches"
             actionRef={listActionRef}
+            creatorRecord={{
+              hostNetwork: 'default',
+              hostPID: 'default',
+            }}
             creatorButtonProps={{
               position: 'bottom',
               creatorButtonText: 'New',
@@ -372,10 +447,11 @@ const ConfigTablePage: React.FC<{
               const items = [
                 {
                   key: key,
+                  forceRender: true,
                   label: renderPatchHeader(
                     index,
                     record,
-                    pvcs ? pvcs[index] : undefined,
+                    activePVCs ? activePVCs[index] : undefined,
                   ),
                   children: (
                     <MountPodPatchForm

@@ -39,6 +39,7 @@ import {
 } from '@/hooks/cm-api.ts'
 import { usePVCsBasicInfo } from '@/hooks/pv-api.ts'
 import { useNodes } from '@/hooks/use-api.ts'
+import { formatMatchExpressions } from '@/utils/patch-analysis.ts'
 
 const { Text } = Typography
 
@@ -63,6 +64,9 @@ function summarizeOriginSelector(
         .join(', '),
     )
   }
+  if (patch.pvcSelector?.matchExpressions?.length) {
+    parts.push(formatMatchExpressions(patch.pvcSelector.matchExpressions))
+  }
   if (parts.length === 0) {
     parts.push(allLabel)
   }
@@ -74,6 +78,10 @@ function summarizeOriginSelector(
       `Node: ${Object.entries(patch.nodeSelector.matchLabels)
         .map(([k, v]) => `${k}=${v}`)
         .join(', ')}`,
+    )
+  } else if (patch.nodeSelector?.matchExpressions?.length) {
+    parts.push(
+      `Node: ${formatMatchExpressions(patch.nodeSelector.matchExpressions)}`,
     )
   }
   return parts.join(' · ')
@@ -128,7 +136,7 @@ const ConfigPreviewDrawer: React.FC<{
     setErrorMsg(undefined)
     previewActions
       .execute({
-        configYaml: configData || '',
+        configYaml: configData ?? '',
         pvcNamespace,
         pvcName,
         nodeName: selectedNode || '',
@@ -161,12 +169,22 @@ const ConfigPreviewDrawer: React.FC<{
       title: <FormattedMessage id="previewSourcePatch" />,
       dataIndex: 'patchIndex',
       key: 'patchIndex',
-      width: 120,
-      render: (idx: number) => (
-        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-          #{idx + 1}
-        </Tag>
-      ),
+      width: 140,
+      render: (idx: number, record: FieldSource) => {
+        const sources =
+          record.contributors && record.contributors.length > 0
+            ? record.contributors
+            : [idx]
+        return (
+          <Space size={4} wrap>
+            {sources.map((s) => (
+              <Tag key={s} color="blue" style={{ marginInlineEnd: 0 }}>
+                #{s + 1}
+              </Tag>
+            ))}
+          </Space>
+        )
+      },
     },
     {
       title: <FormattedMessage id="previewMergeMode" />,

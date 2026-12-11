@@ -117,8 +117,8 @@ export type MountPatch = {
   cacheDirs?: MountPatchCacheDir[]
   labels?: KeyValue[]
   annotations?: KeyValue[]
-  hostNetwork?: boolean
-  hostPID?: boolean
+  hostNetwork?: TriState
+  hostPID?: TriState
   imagePullPolicy?: string
   dnsPolicy?: string
   livenessProbe?: Probe
@@ -130,9 +130,16 @@ export type MountPatch = {
   volumes?: Volume[]
   volumeDevices?: VolumeDevice[]
   volumeMounts?: VolumeMount[]
-  env?: EnvVar[]
+  env?: (EnvVar & { valueType?: EnvValueType })[]
   mountOptions?: KeyValue[]
 }
+
+export type EnvValueType =
+  | 'value'
+  | 'configMapKeyRef'
+  | 'secretKeyRef'
+  | 'fieldRef'
+  | 'unsupported'
 
 export type resource = {
   limits?: {
@@ -179,6 +186,7 @@ const managedPVCSelectorKeys = [
   'matchName',
   'matchStorageClassName',
   'matchLabels',
+  'matchExpressions',
 ] as const
 
 // mergeWithOrigin returns `origin` with the `managed` keys replaced by the
@@ -251,38 +259,41 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
 
   const convertEnvs = (
     input?: EnvVar[],
-  ): (EnvVar & { valueType?: string })[] | undefined => {
+  ): (EnvVar & { valueType?: EnvValueType })[] | undefined => {
     if (!input) {
       return []
     }
 
-    const output: (EnvVar & { valueType?: string })[] = []
+    const output: (EnvVar & { valueType?: EnvValueType })[] = []
     input.forEach((env) => {
       if (env && env.name) {
-        let valueType = 'value'
+        let valueType: EnvValueType = 'value'
         if (env.valueFrom?.configMapKeyRef) {
           valueType = 'configMapKeyRef'
         } else if (env.valueFrom?.secretKeyRef) {
           valueType = 'secretKeyRef'
         } else if (env.valueFrom?.fieldRef) {
           valueType = 'fieldRef'
+        } else if (env.valueFrom) {
+          valueType = 'unsupported'
         }
+        const clonedValueFrom = env.valueFrom
+          ? {
+              ...env.valueFrom,
+              ...(env.valueFrom.configMapKeyRef
+                ? { configMapKeyRef: { ...env.valueFrom.configMapKeyRef } }
+                : {}),
+              ...(env.valueFrom.secretKeyRef
+                ? { secretKeyRef: { ...env.valueFrom.secretKeyRef } }
+                : {}),
+              ...(env.valueFrom.fieldRef
+                ? { fieldRef: { ...env.valueFrom.fieldRef } }
+                : {}),
+            }
+          : undefined
         output.push({
           ...env,
-          valueFrom: env.valueFrom
-            ? {
-                ...env.valueFrom,
-                configMapKeyRef: env.valueFrom.configMapKeyRef
-                  ? { ...env.valueFrom.configMapKeyRef }
-                  : undefined,
-                secretKeyRef: env.valueFrom.secretKeyRef
-                  ? { ...env.valueFrom.secretKeyRef }
-                  : undefined,
-                fieldRef: env.valueFrom.fieldRef
-                  ? { ...env.valueFrom.fieldRef }
-                  : undefined,
-              }
-            : undefined,
+          ...(clonedValueFrom ? { valueFrom: clonedValueFrom } : {}),
           valueType,
         })
       }
@@ -303,7 +314,10 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
       output.matchLabels = convertMap(input.matchLabels)
     }
     if (input.matchExpressions) {
-      output.matchExpressions = input.matchExpressions
+      output.matchExpressions = input.matchExpressions.map((expr) => ({
+        ...expr,
+        values: expr.values ? [...expr.values] : undefined,
+      }))
     }
     if (input.matchName) {
       output.matchName = input.matchName
@@ -342,11 +356,13 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
     ),
     enableLazyUmountTarget: toTriState(originConfig.enableLazyUmountTarget),
     mountPodPatches: originConfig.mountPodPatch
-      ? originConfig.mountPodPatch?.map((patch) => {
+      ? originConfig.mountPodPatch.map((patch) => {
           return {
             ...patch,
             _origin: patch,
             pvcSelector: convertPVCSelector(patch.pvcSelector),
+            hostNetwork: toTriState(patch.hostNetwork),
+            hostPID: toTriState(patch.hostPID),
             labels: convertMap(patch.labels),
             annotations: convertMap(patch.annotations),
             mountOptions: convertOptions(patch.mountOptions),
@@ -355,14 +371,14 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
               ? {
                   requests: patch.resources.requests
                     ? {
-                        cpu: patch.resources.requests!['cpu'],
-                        memory: patch.resources.requests!['memory'],
+                        cpu: patch.resources.requests['cpu'],
+                        memory: patch.resources.requests['memory'],
                       }
                     : undefined,
                   limits: patch.resources.limits
                     ? {
-                        cpu: patch.resources.limits!['cpu'],
-                        memory: patch.resources.limits!['memory'],
+                        cpu: patch.resources.limits['cpu'],
+                        memory: patch.resources.limits['memory'],
                       }
                     : undefined,
                 }
@@ -375,6 +391,16 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
 }
 
 export const ToOriginConfig = (config: Config): OriginConfig => {
+  const isExplicitEmptyObject = (v: unknown): boolean =>
+    v !== undefined &&
+    v !== null &&
+    typeof v === 'object' &&
+    !Array.isArray(v) &&
+    Object.keys(v as Record<string, unknown>).length === 0
+
+  const isExplicitEmptyArray = (v: unknown): boolean =>
+    Array.isArray(v) && v.length === 0
+
   const convertResource = (
     input?: {
       cpu?: string
@@ -404,7 +430,10 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
       if (v && !(k in output)) output[k] = v
     }
 
-    return Object.keys(output).length > 0 ? output : undefined
+    if (Object.keys(output).length > 0) {
+      return output
+    }
+    return isExplicitEmptyObject(origin) ? {} : undefined
   }
 
   const convertResources = (
@@ -421,10 +450,15 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
     }
     if (!output.requests) delete output.requests
     if (!output.limits) delete output.limits
-    return Object.keys(output).length > 0 ? output : undefined
+    if (Object.keys(output).length > 0) {
+      return output
+    }
+    // Preserve an explicitly empty `resources: {}` patch, which clears
+    // resource requirements inherited from earlier matching patches.
+    return isExplicitEmptyObject(origin) ? {} : undefined
   }
 
-  const convertBoolSwitch = (
+  const convertRequiredBool = (
     value?: boolean,
     originValue?: boolean,
   ): boolean | undefined => {
@@ -433,66 +467,93 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
     return undefined
   }
 
-  const convertMountOptions = (input?: KeyValue[]): string[] | undefined => {
+  const convertMountOptions = (
+    input?: KeyValue[],
+    origin?: string[],
+  ): string[] | undefined => {
     if (!input || input.length === 0) {
-      return undefined
+      return isExplicitEmptyArray(origin) ? [] : undefined
     }
     const output: string[] = []
-    input.forEach((value) => {
-      if (value.value) {
-        output.push(value.value)
+    input.forEach((item) => {
+      if (item?.value) {
+        output.push(item.value)
       }
     })
-    return output.length > 0 ? output : undefined
+    if (output.length > 0) {
+      return output
+    }
+    return isExplicitEmptyArray(origin) ? [] : undefined
   }
 
   const convertKeyValue = (
     input?: KeyValue[],
+    origin?: { [name: string]: string },
   ): { [name: string]: string } | undefined => {
     if (!input || input.length === 0) {
-      return undefined
+      return isExplicitEmptyObject(origin) ? {} : undefined
     }
     const output: { [key: string]: string } = {}
-    input.forEach((value) => {
-      if (value.value) {
-        output[value.key] = value.value
+    input.forEach((item) => {
+      if (item?.key) {
+        output[item.key] = item.value ?? ''
       }
     })
-    return Object.keys(output).length > 0 ? output : undefined
+    if (Object.keys(output).length > 0) {
+      return output
+    }
+    return isExplicitEmptyObject(origin) ? {} : undefined
   }
 
   const convertEnvs = (
-    envs?: (EnvVar & { valueType?: string })[],
+    envs?: (EnvVar & { valueType?: EnvValueType })[],
+    origin?: EnvVar[],
   ): EnvVar[] | undefined => {
-    if (!envs || !envs.length) return undefined
+    if (!envs || !envs.length) {
+      return isExplicitEmptyArray(origin) ? [] : undefined
+    }
 
     const output: EnvVar[] = []
     envs.forEach((env) => {
-      if (env.name) {
-        const { valueType, ...envWithoutValueType } = env
-        if (valueType === 'value' || !valueType) {
-          delete envWithoutValueType.valueFrom
-          output.push(envWithoutValueType)
-        } else {
-          delete envWithoutValueType.value
-          output.push(envWithoutValueType)
-        }
+      if (!env?.name) return
+      const { valueType, ...rest } = env
+      if (valueType === 'unsupported') {
+        output.push(rest)
+      } else if (valueType === 'value' || !valueType) {
+        const clean: EnvVar = { ...rest }
+        delete clean.valueFrom
+        output.push(clean)
+      } else {
+        const clean: EnvVar = { ...rest }
+        delete clean.value
+        const ref = rest.valueFrom?.[valueType]
+        clean.valueFrom = ref ? { [valueType]: ref } : undefined
+        if (!clean.valueFrom) delete clean.valueFrom
+        output.push(clean)
       }
     })
-    return output.length > 0 ? output : undefined
+    if (output.length > 0) {
+      return output
+    }
+    return isExplicitEmptyArray(origin) ? [] : undefined
   }
 
   const convertPVCSelector = (
     input?: pvcSelector,
     origin?: OriginPVCSelector,
   ): OriginPVCSelector | undefined => {
+    const matchExpressions =
+      input?.matchExpressions && input.matchExpressions.length > 0
+        ? input.matchExpressions
+        : undefined
     const output = mergeWithOrigin<OriginPVCSelector>(
       origin,
       managedPVCSelectorKeys,
       {
         matchName: input?.matchName || undefined,
         matchStorageClassName: input?.matchStorageClassName || undefined,
-        matchLabels: convertKeyValue(input?.matchLabels),
+        matchLabels: convertKeyValue(input?.matchLabels, origin?.matchLabels),
+        matchExpressions,
       },
     )
     return Object.keys(output).length > 0 ? output : undefined
@@ -500,14 +561,59 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
 
   const convertCacheDir = (
     input?: MountPatchCacheDir[] | undefined,
+    origin?: MountPatchCacheDir[],
   ): MountPatchCacheDir[] | undefined => {
     if (!input || input.length === 0) {
-      return undefined
+      return isExplicitEmptyArray(origin) ? [] : undefined
     }
-    return Object.keys(input).length > 0 ? input : undefined
+    const output: MountPatchCacheDir[] = []
+    input.forEach((item) => {
+      if (!item || !item.type) return
+      const next: MountPatchCacheDir = { ...item }
+      switch (item.type) {
+        case 'HostPath':
+          delete next.name
+          delete next.medium
+          delete next.sizeLimit
+          delete next.storageClassName
+          delete next.storage
+          delete next.accessModes
+          if (!next.path) delete next.path
+          output.push(next)
+          break
+        case 'PVC':
+          delete next.path
+          delete next.medium
+          delete next.sizeLimit
+          delete next.storageClassName
+          delete next.storage
+          delete next.accessModes
+          if (!next.name) delete next.name
+          output.push(next)
+          break
+        case 'EmptyDir':
+          delete next.path
+          delete next.name
+          delete next.storageClassName
+          delete next.storage
+          delete next.accessModes
+          if (!next.medium) delete next.medium
+          if (!next.sizeLimit) delete next.sizeLimit
+          output.push(next)
+          break
+        default:
+          // Preserve Ephemeral or any future cacheDir type intact
+          output.push(next)
+          break
+      }
+    })
+    if (output.length > 0) {
+      return output
+    }
+    return isExplicitEmptyArray(origin) ? [] : undefined
   }
 
-  const patches = config.mountPodPatches?.map((rawPatch) => {
+  const rawPatches = config.mountPodPatches?.map((rawPatch) => {
     const patch = rawPatch ?? {}
     const origin = patch._origin
     return mergeWithOrigin<OriginMountPodPatch>(origin, managedPatchKeys, {
@@ -515,29 +621,38 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
       ceMountImage: patch.ceMountImage || undefined,
       eeMountImage: patch.eeMountImage || undefined,
       imagePullPolicy: patch.imagePullPolicy || undefined,
-      labels: convertKeyValue(patch.labels),
-      annotations: convertKeyValue(patch.annotations),
-      mountOptions: convertMountOptions(patch.mountOptions),
-      env: convertEnvs(patch.env),
+      labels: convertKeyValue(patch.labels, origin?.labels),
+      annotations: convertKeyValue(patch.annotations, origin?.annotations),
+      mountOptions: convertMountOptions(
+        patch.mountOptions,
+        origin?.mountOptions,
+      ),
+      env: convertEnvs(patch.env, origin?.env),
       resources: convertResources(patch.resources, origin?.resources),
-      hostNetwork: convertBoolSwitch(patch.hostNetwork, origin?.hostNetwork),
-      hostPID: convertBoolSwitch(patch.hostPID, origin?.hostPID),
+      hostNetwork: fromTriState(patch.hostNetwork),
+      hostPID: fromTriState(patch.hostPID),
       dnsPolicy: patch.dnsPolicy || undefined,
       terminationGracePeriodSeconds:
         patch.terminationGracePeriodSeconds ?? undefined,
-      cacheDirs: convertCacheDir(patch.cacheDirs),
+      cacheDirs: convertCacheDir(patch.cacheDirs, origin?.cacheDirs),
     })
   })
+  const patches =
+    rawPatches && rawPatches.length > 0
+      ? rawPatches
+      : isExplicitEmptyArray(config._origin?.mountPodPatch)
+        ? []
+        : undefined
 
   const output = mergeWithOrigin<OriginConfig>(
     config._origin,
     managedConfigKeys,
     {
-      enableNodeSelector: convertBoolSwitch(
+      enableNodeSelector: convertRequiredBool(
         config.enableNodeSelector,
         config._origin?.enableNodeSelector,
       ),
-      enableKubeletListMountPod: convertBoolSwitch(
+      enableKubeletListMountPod: convertRequiredBool(
         config.enableKubeletListMountPod,
         config._origin?.enableKubeletListMountPod,
       ),

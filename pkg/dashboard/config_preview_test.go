@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -51,9 +52,18 @@ func TestListPVCWithSelectorHandler(t *testing.T) {
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, storagev1.AddToScheme(scheme))
 
 	scFast := "jfs-fast"
 	scSlow := "jfs-slow"
+	scObjFast := &storagev1.StorageClass{
+		ObjectMeta:  metav1.ObjectMeta{Name: scFast},
+		Provisioner: config.DriverName,
+	}
+	scObjSlow := &storagev1.StorageClass{
+		ObjectMeta:  metav1.ObjectMeta{Name: scSlow},
+		Provisioner: config.DriverName,
+	}
 	pv1 := &corev1.PersistentVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pv-1"},
 		Spec: corev1.PersistentVolumeSpec{
@@ -95,7 +105,18 @@ func TestListPVCWithSelectorHandler(t *testing.T) {
 		},
 	}
 
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pv1, pv2, pvc1, pvc2).Build()
+	pendingPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ns-c",
+			Name:      "pending-pvc",
+			Labels:    map[string]string{"team": "data"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &scFast,
+		},
+	}
+
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(scObjFast, scObjSlow, pv1, pv2, pvc1, pvc2, pendingPVC).Build()
 	api := &API{
 		cachedReader: cli,
 		pvcSvc:       pvcs.NewPVCService(cli, false),
@@ -142,9 +163,10 @@ func TestListPVCWithSelectorHandler(t *testing.T) {
 	// Patch 2 requires both matchName and matchStorageClassName -> only ns-a
 	require.Len(t, got[2], 1)
 	assert.Equal(t, "ns-a", got[2][0].PVC.Namespace)
-	// Patch 3 matches label team=data -> only ns-b
-	require.Len(t, got[3], 1)
+	// Patch 3 matches label team=data -> ns-b (bound) and ns-c (pending with JuiceFS SC)
+	require.Len(t, got[3], 2)
 	assert.Equal(t, "ns-b", got[3][0].PVC.Namespace)
+	assert.Equal(t, "ns-c", got[3][1].PVC.Namespace)
 }
 
 func TestPreviewConfigHandler(t *testing.T) {
@@ -200,7 +222,7 @@ func TestPreviewConfigHandler(t *testing.T) {
 
 	t.Run("without node skips nodeSelector patch and reports skippedByNode", func(t *testing.T) {
 		payload, _ := json.Marshal(ConfigPreviewRequest{
-			ConfigYAML:   draftYAML,
+			ConfigYAML:   &draftYAML,
 			PVCNamespace: "default",
 			PVCName:      "train-pvc",
 		})
@@ -235,7 +257,7 @@ func TestPreviewConfigHandler(t *testing.T) {
 
 	t.Run("with matching node includes nodeSelector patch", func(t *testing.T) {
 		payload, _ := json.Marshal(ConfigPreviewRequest{
-			ConfigYAML:   draftYAML,
+			ConfigYAML:   &draftYAML,
 			PVCNamespace: "default",
 			PVCName:      "train-pvc",
 			NodeName:     "gpu-node-1",
@@ -253,5 +275,62 @@ func TestPreviewConfigHandler(t *testing.T) {
 		assert.Equal(t, []string{"buffer-size=4G"}, resp.EffectivePatch.MountOptions)
 		assert.Contains(t, resp.EffectiveYAML, "eeMountImage: juicedata/mount:ee-5.4.6")
 		assert.Contains(t, resp.EffectiveYAML, "buffer-size=4G")
+	})
+
+	t.Run("empty draft previews empty config instead of reloading ConfigMap", func(t *testing.T) {
+		empty := ""
+		payload, _ := json.Marshal(ConfigPreviewRequest{
+			ConfigYAML:   &empty,
+			PVCNamespace: "default",
+			PVCName:      "train-pvc",
+		})
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/preview", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		var resp ConfigPreviewResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, 0, resp.TotalPatches)
+		assert.Empty(t, resp.MatchedPatches)
+		assert.Empty(t, resp.EffectiveYAML)
+	})
+
+	t.Run("volume attribution matches first-wins merge and omits startupProbe", func(t *testing.T) {
+		volYAML := `mountPodPatch:
+  - volumes:
+      - name: extra-a
+        emptyDir: {}
+    startupProbe:
+      exec:
+        command: ["true"]
+  - volumes:
+      - name: extra-a
+        emptyDir: {}
+  - volumes:
+      - name: extra-b
+        emptyDir: {}
+`
+		payload, _ := json.Marshal(ConfigPreviewRequest{
+			ConfigYAML:   &volYAML,
+			PVCNamespace: "default",
+			PVCName:      "train-pvc",
+		})
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/preview", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		var resp ConfigPreviewResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		byField := map[string]FieldSource{}
+		for _, fs := range resp.FieldSources {
+			byField[fs.Field] = fs
+		}
+		assert.NotContains(t, byField, "startupProbe")
+		assert.Equal(t, 0, byField["volumes"].PatchIndex)
+		assert.Equal(t, []int{0, 2}, byField["volumes"].Contributors)
 	})
 }

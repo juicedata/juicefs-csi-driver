@@ -39,11 +39,8 @@ const ConfigYamlPage: React.FC<{
         }}
         value={configData}
         onChange={(v) => {
-          if (v) {
-            // setConfigData(YAML.stringify(YAML.parse(v)))
-            setConfigData(v)
-            setUpdated(true)
-          }
+          setConfigData(v ?? '')
+          setUpdated(true)
         }}
       />
     </ProCard>
