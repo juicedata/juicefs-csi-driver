@@ -206,7 +206,10 @@ const ConfigDetail = () => {
 
   const handleUpdateExpandedIndices = useCallback(
     (updater: (prev: Set<number>) => Set<number>) => {
-      expandedIndicesRef.current = updater(expandedIndicesRef.current)
+      const prev = expandedIndicesRef.current
+      const next = updater(prev)
+      if (next === prev) return
+      expandedIndicesRef.current = next
       syncExpandedSnapshot(true)
     },
     [syncExpandedSnapshot],

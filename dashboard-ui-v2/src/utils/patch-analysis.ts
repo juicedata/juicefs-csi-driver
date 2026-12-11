@@ -176,24 +176,13 @@ function getReplaceFields(patch?: mountPodPatch): string[] {
   ) {
     fields.push('resources')
   }
-  if (
-    patch.mountOptions?.some((o) => o?.value) ||
-    (Array.isArray(patch._origin?.mountOptions) &&
-      patch._origin.mountOptions.length === 0)
-  ) {
+  if (patch.mountOptions?.some((o) => o?.value)) {
     fields.push('mountOptions')
   }
-  if (
-    patch.env?.some((e) => e?.name) ||
-    (Array.isArray(patch._origin?.env) && patch._origin.env.length === 0)
-  ) {
+  if (patch.env?.some((e) => e?.name)) {
     fields.push('env')
   }
-  if (
-    patch.cacheDirs?.length ||
-    (Array.isArray(patch._origin?.cacheDirs) &&
-      patch._origin.cacheDirs.length === 0)
-  ) {
+  if (patch.cacheDirs?.length) {
     fields.push('cacheDirs')
   }
   return fields

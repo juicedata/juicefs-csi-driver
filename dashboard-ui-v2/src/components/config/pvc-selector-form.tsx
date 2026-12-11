@@ -47,7 +47,11 @@ const PVCSelectorForm: React.FC<{
   useEffect(() => {
     if (prevDerivedModeRef.current !== derivedMode) {
       prevDerivedModeRef.current = derivedMode
-      setMode(derivedMode)
+      // Keep the user's selected editing mode when its input is temporarily cleared
+      // (e.g. switching SC -> PVC clears SC before a PVC name is entered).
+      if (derivedMode !== 'all') {
+        setMode(derivedMode)
+      }
     }
   }, [derivedMode])
 

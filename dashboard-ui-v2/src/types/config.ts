@@ -232,7 +232,7 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
   const convertMap = (input?: {
     [name: string]: string
   }): KeyValue[] | undefined => {
-    if (!input) {
+    if (!input || typeof input !== 'object') {
       return []
     }
 
@@ -249,7 +249,7 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
   }
 
   const convertOptions = (input?: string[]): KeyValue[] | undefined => {
-    if (!input) {
+    if (!Array.isArray(input)) {
       return []
     }
 
@@ -269,7 +269,7 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
   const convertEnvs = (
     input?: EnvVar[],
   ): (EnvVar & { valueType?: EnvValueType })[] | undefined => {
-    if (!input) {
+    if (!Array.isArray(input)) {
       return []
     }
 
@@ -314,15 +314,15 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
   const convertPVCSelector = (
     input?: OriginPVCSelector,
   ): pvcSelector | undefined => {
-    if (!input) {
+    if (!input || typeof input !== 'object') {
       return {}
     }
 
     const output: pvcSelector = {}
-    if (input.matchLabels) {
+    if (input.matchLabels && typeof input.matchLabels === 'object') {
       output.matchLabels = convertMap(input.matchLabels)
     }
-    if (input.matchExpressions) {
+    if (Array.isArray(input.matchExpressions)) {
       output.matchExpressions = input.matchExpressions.map((expr) => ({
         ...expr,
         ...(expr.values ? { values: [...expr.values] } : {}),
@@ -340,7 +340,7 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
   const convertCacheDir = (
     input?: MountPatchCacheDir[] | undefined,
   ): MountPatchCacheDir[] | undefined => {
-    if (!input) {
+    if (!Array.isArray(input)) {
       return []
     }
     return input.map((item) => ({ ...item }))
@@ -349,12 +349,22 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
   if (!originConfig) {
     return {}
   }
+  if (typeof originConfig !== 'object' || Array.isArray(originConfig)) {
+    throw new Error('Invalid config YAML: root must be a mapping')
+  }
+  if (
+    originConfig.mountPodPatch !== undefined &&
+    originConfig.mountPodPatch !== null &&
+    !Array.isArray(originConfig.mountPodPatch)
+  ) {
+    throw new Error('Invalid config YAML: mountPodPatch must be a list')
+  }
 
   const splitAnnotations = (input?: { [name: string]: string }) => {
     let deleteDelay: string | undefined
     let cleanCache: TriState = 'default'
     const rest: KeyValue[] = []
-    if (input) {
+    if (input && typeof input === 'object') {
       for (const key in input) {
         const value = input[key]
         if (key === DELETE_DELAY_ANNOTATION && value) {
@@ -389,10 +399,16 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
     ),
     enableLazyUmountTarget: toTriState(originConfig.enableLazyUmountTarget),
     mountPodPatches: originConfig.mountPodPatch
-      ? originConfig.mountPodPatch.map((patch) => {
+      ? originConfig.mountPodPatch.map((rawPatch) => {
+          const patch =
+            rawPatch && typeof rawPatch === 'object' ? rawPatch : {}
           const { deleteDelay, cleanCache, annotations } = splitAnnotations(
             patch.annotations,
           )
+          const hasResourcesObject =
+            patch.resources !== undefined &&
+            patch.resources !== null &&
+            typeof patch.resources === 'object'
           return {
             ...patch,
             _origin: patch,
@@ -406,25 +422,24 @@ export const ToConfig = (originConfig: OriginConfig): Config => {
             mountOptions: convertOptions(patch.mountOptions),
             env: convertEnvs(patch.env),
             resources:
-              patch.resources && Object.keys(patch.resources).length > 0
+              hasResourcesObject && Object.keys(patch.resources!).length > 0
                 ? {
-                    requests: patch.resources.requests
+                    requests: patch.resources!.requests
                       ? {
-                          cpu: patch.resources.requests['cpu'],
-                          memory: patch.resources.requests['memory'],
+                          cpu: patch.resources!.requests['cpu'],
+                          memory: patch.resources!.requests['memory'],
                         }
                       : undefined,
-                    limits: patch.resources.limits
+                    limits: patch.resources!.limits
                       ? {
-                          cpu: patch.resources.limits['cpu'],
-                          memory: patch.resources.limits['memory'],
+                          cpu: patch.resources!.limits['cpu'],
+                          memory: patch.resources!.limits['memory'],
                         }
                       : undefined,
                   }
                 : undefined,
             clearResources:
-              patch.resources !== undefined &&
-              Object.keys(patch.resources).length === 0,
+              hasResourcesObject && Object.keys(patch.resources!).length === 0,
             cacheDirs: convertCacheDir(patch.cacheDirs),
           }
         })
@@ -749,10 +764,12 @@ export const ToOriginConfig = (config: Config): OriginConfig => {
     config._origin,
     managedConfigKeys,
     {
-      enableNodeSelector: convertRequiredBool(
-        config.enableNodeSelector,
-        config._origin?.enableNodeSelector,
-      ),
+      // Serialize explicit false for enableNodeSelector so disabling it in YAML
+      // overrides ENABLE_NODE_SELECTOR=1 in the driver loaders.
+      enableNodeSelector:
+        typeof config.enableNodeSelector === 'boolean'
+          ? config.enableNodeSelector
+          : undefined,
       enableKubeletListMountPod: convertRequiredBool(
         config.enableKubeletListMountPod,
         config._origin?.enableKubeletListMountPod,
