@@ -58,7 +58,6 @@ export const GlobalSettingsForm: React.FC = () => (
     items={[
       {
         key: 'global',
-        forceRender: true,
         label: <GlobalSettingsHeader />,
         children: (
           <div className="global-settings-grid">

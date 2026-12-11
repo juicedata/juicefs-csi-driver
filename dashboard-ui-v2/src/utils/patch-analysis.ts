@@ -15,10 +15,70 @@
  */
 
 import { LabelSelector, LabelSelectorRequirement } from 'kubernetes-types/meta/v1'
+import YAML from 'yaml'
 
 import { mountPodPatch, pvcSelector } from '@/types/config.ts'
+import { OriginMountPodPatch, OriginPVCSelector } from '@/types/k8s.ts'
 
 export type SelectorMode = 'all' | 'sc' | 'pvc' | 'labels' | 'combined'
+
+function normalizeOriginPVCSelector(
+  sel?: OriginPVCSelector,
+): OriginPVCSelector | undefined {
+  if (!sel) return undefined
+  const out: OriginPVCSelector = {}
+  if (sel.matchName) out.matchName = sel.matchName
+  if (sel.matchStorageClassName) {
+    out.matchStorageClassName = sel.matchStorageClassName
+  }
+  if (sel.matchLabels && Object.keys(sel.matchLabels).length > 0) {
+    const sorted: { [k: string]: string } = {}
+    for (const k of Object.keys(sel.matchLabels).sort()) {
+      sorted[k] = sel.matchLabels[k]
+    }
+    out.matchLabels = sorted
+  }
+  if (sel.matchExpressions && sel.matchExpressions.length > 0) {
+    out.matchExpressions = sel.matchExpressions
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+export function buildSelectorConfigYamlFromOrigin(
+  patches?: OriginMountPodPatch[],
+): string {
+  if (!patches || patches.length === 0) return ''
+  const minimal = patches.map((p) => {
+    const sel = normalizeOriginPVCSelector(p?.pvcSelector)
+    return sel ? { pvcSelector: sel } : {}
+  })
+  return YAML.stringify({ mountPodPatch: minimal })
+}
+
+export function buildSelectorConfigYamlFromForm(
+  patches?: mountPodPatch[],
+): string {
+  if (!patches || patches.length === 0) return ''
+  const minimal = patches.map((p) => {
+    const raw = p?.pvcSelector
+    if (!raw) return {}
+    const labels: { [k: string]: string } = {}
+    for (const kv of raw.matchLabels ?? []) {
+      if (kv?.key) labels[kv.key] = kv.value ?? ''
+    }
+    const sel = normalizeOriginPVCSelector({
+      matchName: raw.matchName || undefined,
+      matchStorageClassName: raw.matchStorageClassName || undefined,
+      matchLabels: Object.keys(labels).length > 0 ? labels : undefined,
+      matchExpressions:
+        raw.matchExpressions && raw.matchExpressions.length > 0
+          ? raw.matchExpressions
+          : undefined,
+    })
+    return sel ? { pvcSelector: sel } : {}
+  })
+  return YAML.stringify({ mountPodPatch: minimal })
+}
 
 export function formatMatchExpressions(
   exprs?: LabelSelectorRequirement[],
@@ -80,18 +140,39 @@ function getReplaceFields(patch?: mountPodPatch): string[] {
   if (patch.hostPID === 'on' || patch.hostPID === 'off') {
     fields.push('hostPID')
   }
+  if (patch.deleteDelay?.trim()) {
+    fields.push('annotations.juicefs-delete-delay')
+  }
+  if (patch.cleanCache === 'on' || patch.cleanCache === 'off') {
+    fields.push('annotations.juicefs-clean-cache')
+  }
   if (
     patch.terminationGracePeriodSeconds !== undefined &&
     patch.terminationGracePeriodSeconds !== null
   ) {
     fields.push('terminationGracePeriodSeconds')
   }
+  const hasExtraOriginResources = (() => {
+    const orig = patch._origin?.resources
+    if (!orig) return false
+    const extraReq = Object.keys(orig.requests ?? {}).some(
+      (k) => k !== 'cpu' && k !== 'memory',
+    )
+    const extraLim = Object.keys(orig.limits ?? {}).some(
+      (k) => k !== 'cpu' && k !== 'memory',
+    )
+    const extraTop = Object.keys(orig).some(
+      (k) => k !== 'requests' && k !== 'limits',
+    )
+    return extraReq || extraLim || extraTop
+  })()
   if (
+    patch.clearResources ||
     patch.resources?.requests?.cpu ||
     patch.resources?.requests?.memory ||
     patch.resources?.limits?.cpu ||
     patch.resources?.limits?.memory ||
-    patch._origin?.resources !== undefined
+    hasExtraOriginResources
   ) {
     fields.push('resources')
   }

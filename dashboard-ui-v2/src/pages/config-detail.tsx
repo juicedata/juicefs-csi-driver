@@ -14,7 +14,14 @@
  * limitations under the License.
  */
 
-import { SetStateAction, useEffect, useState } from 'react'
+import {
+  SetStateAction,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { QuestionCircleOutlined } from '@ant-design/icons'
 import { PageContainer, ProCard } from '@ant-design/pro-components'
 import { Button, notification, Popover, Tooltip } from 'antd'
@@ -25,17 +32,22 @@ import YAML, { YAMLParseError } from 'yaml'
 import ConfigUpdateConfirmModal from '@/components/config/config-update-modal.tsx'
 import { useConfig, useConfigDiff, useConfigPVC } from '@/hooks/cm-api'
 import { useVersion } from '@/hooks/use-version.ts'
-import ConfigTablePage from '@/pages/config-table-page.tsx'
+import ConfigTablePage, {
+  ConfigFormBridge,
+} from '@/pages/config-table-page.tsx'
 import ConfigYamlPage from '@/pages/config-yaml-page.tsx'
+import { DELETE_DELAY_ANNOTATION } from '@/types/config.ts'
 import { OriginConfig } from '@/types/k8s.ts'
 import {
   envVarNameRe,
+  isValidGoDuration,
   isValidK8sKey,
   isValidLabelValue,
   isValidQuantity,
   validCacheDirTypes,
   validDnsPolicies,
 } from '@/utils/k8s-validation.ts'
+import { buildSelectorConfigYamlFromOrigin } from '@/utils/patch-analysis.ts'
 
 function normalizeYamlForCompare(raw?: string): string {
   const trimmed = (raw ?? '').trim()
@@ -69,15 +81,30 @@ function validateConfigData(config: OriginConfig): string | null {
     }
 
     // annotations
-    for (const k of Object.keys(patch.annotations ?? {})) {
+    for (const [k, v] of Object.entries(patch.annotations ?? {})) {
       if (!isValidK8sKey(k))
         return `mountPodPatch[${i}].annotations: invalid key "${k}"`
+      if (k === DELETE_DELAY_ANNOTATION && v && !isValidGoDuration(v))
+        return `mountPodPatch[${i}].annotations.${k}: invalid duration "${v}"`
     }
 
     // env
     for (const env of patch.env ?? []) {
       if (!env.name || !envVarNameRe.test(env.name))
         return `mountPodPatch[${i}].env: invalid environment variable name "${env.name}"`
+      if (
+        env.valueFrom?.configMapKeyRef &&
+        (!env.valueFrom.configMapKeyRef.name ||
+          !env.valueFrom.configMapKeyRef.key)
+      )
+        return `mountPodPatch[${i}].env[${env.name}]: configMapKeyRef requires both name and key`
+      if (
+        env.valueFrom?.secretKeyRef &&
+        (!env.valueFrom.secretKeyRef.name || !env.valueFrom.secretKeyRef.key)
+      )
+        return `mountPodPatch[${i}].env[${env.name}]: secretKeyRef requires both name and key`
+      if (env.valueFrom?.fieldRef && !env.valueFrom.fieldRef.fieldPath)
+        return `mountPodPatch[${i}].env[${env.name}]: fieldRef requires fieldPath`
     }
 
     // resources
@@ -122,6 +149,12 @@ function validateConfigData(config: OriginConfig): string | null {
         return `mountPodPatch[${i}].cacheDirs[${j}]: path is required for HostPath type`
       if (cd.type === 'PVC' && !cd.name)
         return `mountPodPatch[${i}].cacheDirs[${j}]: name is required for PVC type`
+      if (
+        cd.type === 'EmptyDir' &&
+        cd.sizeLimit &&
+        !isValidQuantity(cd.sizeLimit)
+      )
+        return `mountPodPatch[${i}].cacheDirs[${j}].sizeLimit: invalid quantity "${cd.sizeLimit}"`
     }
 
     // dnsPolicy
@@ -132,25 +165,72 @@ function validateConfigData(config: OriginConfig): string | null {
 }
 
 const ConfigDetail = () => {
-  const [updated, setUpdated] = useState(false)
-
   const { data, isLoading, mutate } = useConfig()
-  const { data: pvcs } = useConfigPVC()
+  const { data: pvcs, mutate: pvcMutate } = useConfigPVC()
   const [configData, setConfigData] = useState('')
   const { data: diffPods, mutate: diffMutate } = useConfigDiff('', '')
   const [diff, setDiff] = useState(false)
   const navigate = useNavigate()
   const [edit, setEdit] = useState(false)
+  const [dirty, setDirty] = useState(false)
   const [activeTabKey, setActiveTabKey] = useState('1')
+  const expandedIndicesRef = useRef<Set<number>>(new Set([0]))
+  const [expandedSnapshot, setExpandedSnapshot] = useState<Set<number>>(
+    () => new Set([0]),
+  )
+  const [expandedVersion, setExpandedVersion] = useState(0)
   const { data: versionData } = useVersion()
+  const formBridgeRef = useRef<ConfigFormBridge | null>(null)
 
-  const handleTabChange = (key: SetStateAction<string>) => {
-    setActiveTabKey(key)
-  }
+  const handleDirty = useCallback(() => {
+    setDirty(true)
+  }, [])
+
+  const syncExpandedSnapshot = useCallback((bumpVersion = false) => {
+    setExpandedSnapshot(new Set(expandedIndicesRef.current))
+    if (bumpVersion) {
+      setExpandedVersion((v) => v + 1)
+    }
+  }, [])
+
+  const handleToggleExpanded = useCallback(
+    (index: number, expanded: boolean) => {
+      if (expanded) {
+        expandedIndicesRef.current.add(index)
+      } else {
+        expandedIndicesRef.current.delete(index)
+      }
+    },
+    [],
+  )
+
+  const handleUpdateExpandedIndices = useCallback(
+    (updater: (prev: Set<number>) => Set<number>) => {
+      expandedIndicesRef.current = updater(expandedIndicesRef.current)
+      syncExpandedSnapshot(true)
+    },
+    [syncExpandedSnapshot],
+  )
+
+  const savedSelectorYaml = useMemo(() => {
+    const raw = data?.data?.['config.yaml']
+    if (!raw?.trim()) return ''
+    try {
+      const parsed = (YAML.parse(raw) || {}) as OriginConfig
+      return buildSelectorConfigYamlFromOrigin(parsed.mountPodPatch)
+    } catch {
+      return ''
+    }
+  }, [data])
+
+  const normalizedSavedYaml = useMemo(
+    () => normalizeYamlForCompare(data?.data?.['config.yaml']),
+    [data],
+  )
 
   const [api, contextHolder] = notification.useNotification()
-
   const [isModalVisible, setIsModalVisible] = useState(false)
+  const [confirmYaml, setConfirmYaml] = useState('')
 
   const showError = (msg: string) => {
     api['error']({
@@ -158,6 +238,29 @@ const ConfigDetail = () => {
       description: msg,
       placement: 'top',
     })
+  }
+
+  const handleTabChange = (key: SetStateAction<string>) => {
+    const nextKey = typeof key === 'function' ? key(activeTabKey) : key
+    if (nextKey === activeTabKey) return
+    if (nextKey === '2' && activeTabKey === '1' && edit) {
+      const serialized = formBridgeRef.current?.serialize()
+      if (serialized !== undefined && serialized !== null) {
+        setConfigData(serialized)
+      }
+    }
+    if (nextKey === '1' && activeTabKey === '2' && configData.trim() !== '') {
+      try {
+        YAML.parse(configData)
+      } catch (e) {
+        showError((e as YAMLParseError).message)
+        return
+      }
+    }
+    if (nextKey === '1') {
+      syncExpandedSnapshot()
+    }
+    setActiveTabKey(nextKey)
   }
 
   useEffect(() => {
@@ -175,13 +278,6 @@ const ConfigDetail = () => {
   useEffect(() => {
     setDiff((diffPods?.pods?.length || 0) > 0)
   }, [diffPods])
-
-  useEffect(() => {
-    if (!updated) {
-      diffMutate()
-      mutate()
-    }
-  }, [diffMutate, mutate, updated])
 
   if (!data) {
     return (
@@ -242,6 +338,8 @@ const ConfigDetail = () => {
             key="edit docs"
             loading={isLoading}
             onClick={() => {
+              syncExpandedSnapshot()
+              setDirty(false)
               setEdit(true)
             }}
           >
@@ -255,7 +353,14 @@ const ConfigDetail = () => {
             onClick={() => {
               mutate()
               if (data) {
-                setConfigData(data.data?.['config.yaml'] || '')
+                const raw = data.data?.['config.yaml']
+                try {
+                  setConfigData(raw ? YAML.stringify(YAML.parse(raw)) : '')
+                } catch {
+                  setConfigData(raw || '')
+                }
+                syncExpandedSnapshot()
+                setDirty(false)
                 setEdit(false)
               }
             }}
@@ -268,13 +373,18 @@ const ConfigDetail = () => {
             <Button
               key="update docs"
               type="primary"
-              disabled={
-                normalizeYamlForCompare(configData) ===
-                normalizeYamlForCompare(data?.data?.['config.yaml'])
-              }
-              onClick={() => {
+              disabled={!dirty}
+              onClick={async () => {
+                let latestYaml = configData
+                if (activeTabKey === '1' && formBridgeRef.current) {
+                  const ok = await formBridgeRef.current.validate()
+                  if (!ok) return
+                  const serialized = formBridgeRef.current.serialize()
+                  if (serialized === null) return
+                  latestYaml = serialized
+                }
                 try {
-                  const parsed = (YAML.parse(configData || '') ||
+                  const parsed = (YAML.parse(latestYaml || '') ||
                     {}) as OriginConfig
                   YAML.stringify(parsed)
                   const validationError = validateConfigData(parsed)
@@ -282,6 +392,11 @@ const ConfigDetail = () => {
                     showError(validationError)
                     return
                   }
+                  if (normalizeYamlForCompare(latestYaml) === normalizedSavedYaml) {
+                    setDirty(false)
+                    return
+                  }
+                  setConfirmYaml(latestYaml)
                   setIsModalVisible(true)
                 } catch (e) {
                   showError((e as YAMLParseError).message)
@@ -293,15 +408,19 @@ const ConfigDetail = () => {
             <ConfigUpdateConfirmModal
               modalOpen={isModalVisible}
               onOk={() => {
+                setConfigData(confirmYaml)
+                syncExpandedSnapshot()
                 setIsModalVisible(false)
-                setUpdated(false)
+                setEdit(false)
+                setDirty(false)
+                void mutate()
+                void pvcMutate()
+                void diffMutate()
               }}
               onCancel={() => setIsModalVisible(false)}
-              setUpdated={setUpdated}
-              setEdit={setEdit}
               setError={showError}
               data={data}
-              configData={configData}
+              configData={confirmYaml}
             />
           </>
         ),
@@ -364,16 +483,21 @@ const ConfigDetail = () => {
       {activeTabKey === '1' && (
         <ConfigTablePage
           configData={configData}
-          setConfigData={setConfigData}
-          setUpdate={setUpdated}
+          savedSelectorYaml={savedSelectorYaml}
           pvcs={pvcs}
           edit={edit}
+          expandedSnapshot={expandedSnapshot}
+          expandedVersion={expandedVersion}
+          onToggleExpanded={handleToggleExpanded}
+          onUpdateExpandedIndices={handleUpdateExpandedIndices}
+          onDirty={handleDirty}
           setError={showError}
+          formBridgeRef={formBridgeRef}
         />
       )}
       {activeTabKey === '2' && (
         <ConfigYamlPage
-          setUpdated={setUpdated}
+          onDirty={handleDirty}
           setConfigData={setConfigData}
           configData={configData}
           edit={edit}

@@ -33,12 +33,16 @@ const PVCSelectorForm: React.FC<{
   onUpdateSelector?: (patch: Partial<pvcSelector>) => void
 }> = ({ patch, onUpdateSelector }) => {
   const intl = useIntl()
-  const { data: pvcData } = usePVCsBasicInfo()
-  const { data: scNames } = useSCsBasic()
-
   const derivedMode = getPVCSelectorMode(patch?.pvcSelector)
   const [mode, setMode] = useState<SelectorMode>(derivedMode)
   const prevDerivedModeRef = useRef<SelectorMode>(derivedMode)
+
+  const showPVC = mode === 'pvc' || mode === 'combined'
+  const showSC = mode === 'sc' || mode === 'combined'
+  const showLabels = mode === 'labels' || mode === 'combined'
+
+  const { data: pvcData } = usePVCsBasicInfo(showPVC)
+  const { data: scNames } = useSCsBasic(showSC)
 
   useEffect(() => {
     if (prevDerivedModeRef.current !== derivedMode) {
@@ -149,10 +153,6 @@ const PVCSelectorForm: React.FC<{
     }
     return base
   }, [intl, mode, derivedMode])
-
-  const showPVC = mode === 'pvc' || mode === 'combined'
-  const showSC = mode === 'sc' || mode === 'combined'
-  const showLabels = mode === 'labels' || mode === 'combined'
 
   return (
     <section className="config-subsection">

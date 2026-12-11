@@ -25,7 +25,17 @@ import { MountPatchCacheDir, PVCWithPod } from '@/types/k8s.ts'
 import {
   formatMatchExpressions,
   getPatchNodeSelector,
+  getPVCSelectorMode,
+  SelectorMode,
 } from '@/utils/patch-analysis.ts'
+
+const selectorModeLabelId: Record<SelectorMode, string> = {
+  all: 'selectorModeAll',
+  sc: 'selectorModeSC',
+  pvc: 'selectorModePVC',
+  labels: 'selectorModeLabels',
+  combined: 'selectorModeCombined',
+}
 
 const describeEnv = (env: NonNullable<mountPodPatch['env']>[number]) => {
   if (env.valueFrom?.configMapKeyRef) {
@@ -77,11 +87,34 @@ const BoolTag: React.FC<{ value?: TriState | boolean }> = ({ value }) => {
   )
 }
 
+const displayedOriginPatchKeys = new Set([
+  'pvcSelector',
+  'nodeSelector',
+  'ceMountImage',
+  'eeMountImage',
+  'imagePullPolicy',
+  'labels',
+  'annotations',
+  'mountOptions',
+  'env',
+  'resources',
+  'hostNetwork',
+  'hostPID',
+  'dnsPolicy',
+  'terminationGracePeriodSeconds',
+  'cacheDirs',
+])
+
 const MountPodPatchDetail: React.FC<{
   patch: mountPodPatch
   pvcs?: PVCWithPod[]
 }> = (props) => {
   const { patch, pvcs } = props
+  const extraYamlKeys = Object.keys(patch._origin ?? {}).filter(
+    (k) =>
+      !displayedOriginPatchKeys.has(k) &&
+      (patch._origin as Record<string, unknown>)[k] !== undefined,
+  )
   const kvDescribe = (kv?: KeyValue[]) => {
     if (!kv || !kv.length) return null
     return (
@@ -96,68 +129,111 @@ const MountPodPatchDetail: React.FC<{
   }
 
   const nodeSelector = getPatchNodeSelector(patch)
+  const selectorMode = getPVCSelectorMode(patch.pvcSelector)
+  const selectorColumns = [
+    ...(patch.pvcSelector?.matchName
+      ? [
+          {
+            title: <FormattedMessage id="pvcName" />,
+            key: 'pvcName',
+            render: () => (
+              <span className="inlinecode">{patch.pvcSelector?.matchName}</span>
+            ),
+          },
+        ]
+      : []),
+    ...(patch.pvcSelector?.matchStorageClassName
+      ? [
+          {
+            title: <FormattedMessage id="scName" />,
+            key: 'scName',
+            render: () => (
+              <span className="inlinecode">
+                {patch.pvcSelector?.matchStorageClassName}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    ...(patch.pvcSelector?.matchLabels?.some((kv) => kv?.key)
+      ? [
+          {
+            title: <FormattedMessage id="pvcLabelMatch" />,
+            key: 'pvcLabelMatch',
+            render: () => kvDescribe(patch.pvcSelector?.matchLabels),
+          },
+        ]
+      : []),
+    ...(patch.pvcSelector?.matchExpressions?.length
+      ? [
+          {
+            title: 'matchExpressions',
+            key: 'matchExpressions',
+            render: () => (
+              <span className="inlinecode">
+                {formatMatchExpressions(patch.pvcSelector?.matchExpressions)}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    ...(nodeSelector
+      ? [
+          {
+            title: 'nodeSelector',
+            key: 'nodeSelector',
+            render: () => {
+              const pairs = Object.entries(nodeSelector.matchLabels ?? {}).map(
+                ([key, value]) => ({ key, value }),
+              )
+              return (
+                kvDescribe(pairs) || (
+                  <span className="inlinecode">
+                    {formatMatchExpressions(nodeSelector.matchExpressions)}
+                  </span>
+                )
+              )
+            },
+          },
+        ]
+      : []),
+  ]
 
   return (
     <div className="config-patch-detail">
-      {(patch.pvcSelector || nodeSelector) && (
-        <section className="config-subsection">
-          <div className="config-subsection-title">
+      <section className="config-subsection">
+        <div className="config-selector-header">
+          <div className="config-subsection-title" style={{ marginBottom: 0 }}>
             <FormattedMessage id="selector" />
           </div>
+          <Tag
+            color={selectorMode === 'all' ? 'default' : 'blue'}
+            style={{ marginInlineEnd: 0 }}
+          >
+            <FormattedMessage id={selectorModeLabelId[selectorMode]} />
+          </Tag>
+        </div>
+        {selectorColumns.length === 0 ? (
+          <div className="config-selector-all-hint">
+            <FormattedMessage id="selectorAllHint" />
+          </div>
+        ) : (
           <ProDescriptions
             size="small"
-            column={{ xs: 1, sm: 1, md: 3, lg: 3, xl: 3, xxl: 3 }}
+            column={{
+              xs: 1,
+              sm: 1,
+              md: Math.min(selectorColumns.length, 3),
+              lg: Math.min(selectorColumns.length, 3),
+              xl: Math.min(selectorColumns.length, 3),
+              xxl: Math.min(selectorColumns.length, 3),
+            }}
             dataSource={patch.pvcSelector ?? {}}
-            columns={[
-              {
-                title: <FormattedMessage id="pvcLabelMatch" />,
-                key: 'pvcLabelMatch',
-                render: () => kvDescribe(patch.pvcSelector?.matchLabels) || '-',
-              },
-              {
-                title: <FormattedMessage id="pvcName" />,
-                key: 'pvcName',
-                dataIndex: ['matchName'],
-              },
-              {
-                title: <FormattedMessage id="scName" />,
-                key: 'scName',
-                dataIndex: ['matchStorageClassName'],
-              },
-              ...(patch.pvcSelector?.matchExpressions?.length
-                ? [
-                    {
-                      title: 'matchExpressions',
-                      key: 'matchExpressions',
-                      render: () => (
-                        <span className="inlinecode">
-                          {formatMatchExpressions(
-                            patch.pvcSelector?.matchExpressions,
-                          )}
-                        </span>
-                      ),
-                    },
-                  ]
-                : []),
-              ...(nodeSelector
-                ? [
-                    {
-                      title: 'nodeSelector',
-                      key: 'nodeSelector',
-                      render: () => {
-                        const pairs = Object.entries(
-                          nodeSelector.matchLabels ?? {},
-                        ).map(([key, value]) => ({ key, value }))
-                        return kvDescribe(pairs) || 'matchExpressions'
-                      },
-                    },
-                  ]
-                : []),
-            ]}
+            columns={selectorColumns}
           />
-          <Divider className="config-subsection-divider" />
-        </section>
-      )}
+        )}
+        <Divider className="config-subsection-divider" />
+      </section>
 
       <section className="config-subsection">
         <div className="config-subsection-title">
@@ -238,9 +314,13 @@ const MountPodPatchDetail: React.FC<{
               title: <FormattedMessage id="resourceRequests" />,
               key: 'resourceRequests',
               render: () =>
-                patch.resources?.requests &&
-                (patch.resources.requests.cpu ||
-                  patch.resources.requests.memory) ? (
+                patch.clearResources ? (
+                  <Tag style={{ marginInlineEnd: 0 }}>
+                    <FormattedMessage id="resourcesCleared" />
+                  </Tag>
+                ) : patch.resources?.requests &&
+                  (patch.resources.requests.cpu ||
+                    patch.resources.requests.memory) ? (
                   <div className="config-detail-item-container">
                     {patch.resources.requests.cpu && (
                       <span className="config-resource-metric">
@@ -267,9 +347,13 @@ const MountPodPatchDetail: React.FC<{
               title: <FormattedMessage id="resourceLimits" />,
               key: 'resourceLimits',
               render: () =>
-                patch.resources?.limits &&
-                (patch.resources.limits.cpu ||
-                  patch.resources.limits.memory) ? (
+                patch.clearResources ? (
+                  <Tag style={{ marginInlineEnd: 0 }}>
+                    <FormattedMessage id="resourcesCleared" />
+                  </Tag>
+                ) : patch.resources?.limits &&
+                  (patch.resources.limits.cpu ||
+                    patch.resources.limits.memory) ? (
                   <div className="config-detail-item-container">
                     {patch.resources.limits.cpu && (
                       <span className="config-resource-metric">
@@ -301,6 +385,21 @@ const MountPodPatchDetail: React.FC<{
               title: 'hostPID',
               key: 'hostPID',
               render: () => <BoolTag value={patch.hostPID} />,
+            },
+            {
+              title: <FormattedMessage id="deleteDelay" />,
+              key: 'deleteDelay',
+              render: () =>
+                patch.deleteDelay ? (
+                  <span className="inlinecode">{patch.deleteDelay}</span>
+                ) : (
+                  '-'
+                ),
+            },
+            {
+              title: <FormattedMessage id="cleanCache" />,
+              key: 'cleanCache',
+              render: () => <BoolTag value={patch.cleanCache} />,
             },
             ...(['imagePullPolicy', 'dnsPolicy'] as const).map((k) => ({
               title: k,
@@ -340,6 +439,33 @@ const MountPodPatchDetail: React.FC<{
           ]}
         />
       </section>
+
+      {extraYamlKeys.length > 0 && (
+        <>
+          <Divider className="config-subsection-divider" />
+          <section className="config-subsection">
+            <div className="config-subsection-title">
+              <FormattedMessage id="extraYamlFields" />
+            </div>
+            <div className="config-code-list">
+              {extraYamlKeys.map((k) => (
+                <Tag key={k} style={{ marginInlineEnd: 0 }}>
+                  {k}
+                </Tag>
+              ))}
+            </div>
+            <div
+              style={{
+                marginTop: 6,
+                fontSize: 12,
+                color: 'rgba(0, 0, 0, 0.45)',
+              }}
+            >
+              <FormattedMessage id="extraYamlFieldsHint" />
+            </div>
+          </section>
+        </>
+      )}
 
       {(!pvcs || pvcs.length > 0) && (
         <>

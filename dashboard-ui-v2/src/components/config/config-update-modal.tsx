@@ -56,21 +56,10 @@ const ConfigUpdateConfirmModal: React.FC<{
   onOk: () => void
   onCancel: () => void
   setError: (message: string) => void
-  setUpdated: (updated: boolean) => void
-  setEdit: (edit: boolean) => void
   data?: ConfigMap
   configData: string
 }> = (props) => {
-  const {
-    modalOpen,
-    onOk,
-    onCancel,
-    setError,
-    setUpdated,
-    setEdit,
-    data,
-    configData,
-  } = props
+  const { modalOpen, onOk, onCancel, setError, data, configData } = props
   const [state, actions] = useUpdateConfig()
 
   const [, selectorActions] = useConfigPVCSelector()
@@ -106,7 +95,7 @@ const ConfigUpdateConfirmModal: React.FC<{
 
   const handleSave = () => {
     try {
-      YAML.stringify(YAML.parse(configData) as OriginConfig)
+      YAML.stringify((YAML.parse(configData || '') || {}) as OriginConfig)
       actions
         .execute({
           ...data,
@@ -114,13 +103,11 @@ const ConfigUpdateConfirmModal: React.FC<{
             'config.yaml': configData || '',
           },
         })
+        .then(() => {
+          onOk()
+        })
         .catch((error) => {
           setError(error.toString())
-        })
-        .then(() => {
-          setEdit(false)
-          setUpdated(false)
-          onOk()
         })
     } catch (e) {
       setError((e as YAMLParseError).message)
