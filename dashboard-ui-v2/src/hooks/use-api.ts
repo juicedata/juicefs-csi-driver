@@ -291,6 +291,6 @@ export function useDownloadPodDebugFiles(namespace?: string, name?: string) {
   })
 }
 
-export function useNodes() {
-  return useSWR<Node[]>('/api/v1/nodes')
+export function useNodes(enabled = true) {
+  return useSWR<Node[]>(enabled ? '/api/v1/nodes' : null)
 }

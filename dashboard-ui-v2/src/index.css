@@ -112,10 +112,21 @@ body {
   height: unset !important;
 }
 
-.patch-extra .ant-collapse-extra,
+.patch-extra .ant-collapse-extra {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  line-height: 24px;
+}
+
 .patch-extra .ant-pro-form-list-action {
-  height: 22px;
-  line-height: 22px;
+  height: 24px !important;
+  line-height: 24px !important;
+  margin-block-end: 0 !important;
+  margin-inline-start: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .diff-pods-table {
@@ -125,14 +136,16 @@ body {
 }
 
 .inlinecode {
+  display: inline-block;
   background: #f5f5f5;
-  padding: 4px;
+  padding: 2px 8px;
   border-radius: 4px;
-  font-family: monospace;
-  font-size: 13px;
-  margin-bottom: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
   vertical-align: middle;
-  border: 1px solid #0505050f;
+  border: 1px solid #05050512;
 }
 
 .patch-form-checkbox-item {
@@ -146,9 +159,473 @@ body {
   height: 15px;
 }
 
+.config-page-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 14px;
+  line-height: 1.5714285714285714;
+}
+
+.config-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.config-edit-form > .ant-pro-form-list > .ant-form-item {
+  margin-bottom: 0;
+}
+
+.config-section-card {
+  margin-bottom: 0;
+}
+
+.global-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1024px) {
+  .global-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.global-setting-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  background: #fafafa;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.global-setting-item:hover {
+  border-color: #d9d9d9;
+}
+
+.global-setting-item-edit {
+  background: #ffffff;
+}
+
+.global-setting-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.global-setting-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.88);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.global-setting-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(0, 0, 0, 0.5);
+}
+
+.global-setting-control {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.global-setting-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(0, 0, 0, 0.45);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.config-patch-collapse {
+  background: #ffffff;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.config-patch-collapse > .ant-collapse-item > .ant-collapse-header {
+  background: #fafafa;
+  align-items: center;
+  min-height: 48px;
+}
+
+.config-patch-title {
+  font-weight: 600;
+}
+
+.config-patch-detail {
+  padding: 4px 4px 0;
+}
+
+.config-subsection-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.88);
+  margin-bottom: 12px;
+}
+
+.config-subsection-divider {
+  margin: 16px 0;
+}
+
+.config-code-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .config-detail-item-container {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.config-resource-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.config-edit-form .ant-form-item {
+  margin-bottom: 14px;
+}
+
+.config-edit-form .ant-form-item-label {
+  padding-bottom: 4px !important;
+}
+
+.config-edit-form .ant-form-item-label > label {
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(0, 0, 0, 0.75);
+}
+
+.config-patch-form {
+  padding: 4px 4px 0;
+}
+
+.config-inline-switches {
+  display: flex;
+  flex-wrap: wrap;
   gap: 12px;
+  margin: 4px 0 8px;
+}
+
+.config-inline-switch-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.config-inline-switch-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(0, 0, 0, 0.85);
+}
+
+.config-resource-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+
+.config-resource-hint {
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.55);
+}
+
+.config-resource-clear-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.config-resource-box {
+  padding: 12px 14px 2px;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.config-resource-box-disabled {
+  opacity: 0.55;
+}
+
+.config-resource-box-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.8);
+  margin-bottom: 10px;
+}
+
+.config-list-field {
+  padding: 12px 14px;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  background: #fafafa;
+  height: 100%;
+}
+
+.config-list-field > .ant-form-item {
+  margin-bottom: 0;
+}
+
+.config-list-field .ant-pro-form-list-item {
+  display: flex;
+  align-items: flex-start !important;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.config-list-field .ant-pro-form-list-container {
+  flex: 1;
+  min-width: 0;
+}
+
+.config-list-field .ant-pro-form-list-container .ant-form-item {
+  margin-bottom: 0;
+}
+
+.config-list-field .ant-pro-form-list-action {
+  height: 32px;
+  margin-block-end: 0 !important;
+  margin-inline-start: 0 !important;
+  display: inline-flex;
+  align-items: center;
+}
+
+.config-list-field .ant-pro-form-list-creator-button-bottom {
+  margin-top: 4px;
+  width: auto !important;
+  min-width: 96px;
+}
+
+.config-kv-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.config-single-row {
+  width: 100%;
+}
+
+.config-dynamic-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.config-dynamic-row > .ant-form-item {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.config-dynamic-row > .ant-form-item:has(.ant-select) {
+  flex: 0 0 auto;
+}
+
+.config-autocomplete-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.config-autocomplete-main {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-autocomplete-sub {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.45);
+}
+
+.config-autocomplete-empty {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+
+.config-patches-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #ffffff;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+}
+
+.config-patches-toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+.config-patches-heading {
+  font-size: 15px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.88);
+}
+
+.config-priority-hint {
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.55);
+}
+
+.config-conflict-alert {
+  border-radius: 8px;
+}
+
+.config-conflict-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.config-patch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.config-selector-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.config-selector-all-hint {
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #fafafa;
+  border: 1px dashed #e5e5e5;
+  font-size: 12.5px;
+  color: rgba(0, 0, 0, 0.55);
+}
+
+.config-preview-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .config-preview-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.config-preview-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(0, 0, 0, 0.72);
+  margin-bottom: 6px;
+}
+
+.config-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.config-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.config-preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.config-preview-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.config-preview-chain-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  background: #fafafa;
+}
+
+.config-preview-chain-scope {
+  font-size: 12.5px;
+  color: rgba(0, 0, 0, 0.78);
+}
+
+.config-preview-arrow {
+  color: rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+}
+
+.config-preview-yaml-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.config-preview-yaml {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #fafafa;
+  border: 1px solid #f0f0f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-x: auto;
 }
 
 .xterm-screen {

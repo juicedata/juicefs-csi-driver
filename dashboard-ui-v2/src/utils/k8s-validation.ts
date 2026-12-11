@@ -146,6 +146,30 @@ export const validateEnvVarName = (
   return Promise.resolve()
 }
 
+// Go time.ParseDuration (non-negative), e.g. 5m, 1h30m, 30s, 0, 0s
+const goDurationRe =
+  /^(?:0|(?:(?:\d+(?:\.\d+)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$/
+
+/** Returns true if `v` is a valid non-negative Go duration string (empty is ok). */
+export function isValidGoDuration(v: unknown): boolean {
+  if (v === undefined || v === null || String(v).trim() === '') return true
+  return goDurationRe.test(String(v).trim())
+}
+
+/** Validates a non-negative Go duration string, e.g. 5m, 1h30m, 30s, 0s */
+export const validateGoDuration = (
+  _: unknown,
+  value: unknown,
+): Promise<void> => {
+  if (value === undefined || value === null || String(value).trim() === '')
+    return Promise.resolve()
+  if (!isValidGoDuration(value))
+    return Promise.reject(
+      new Error('Invalid duration, examples: 30s, 5m, 1h30m, 0s'),
+    )
+  return Promise.resolve()
+}
+
 /** Validates a CPU resource quantity, e.g. 100m, 500m, 1, 1.5 */
 export const validateCPUQuantity = (
   _: unknown,

@@ -18,12 +18,12 @@ import { ProCard } from '@ant-design/pro-components'
 import Editor from '@monaco-editor/react'
 
 const ConfigYamlPage: React.FC<{
-  setUpdated: (updated: boolean) => void
+  onDirty: () => void
   setConfigData: (configData: string) => void
   configData?: string
   edit: boolean
 }> = (props) => {
-  const { setUpdated, setConfigData, configData, edit } = props
+  const { onDirty, setConfigData, configData, edit } = props
 
   return (
     <ProCard>
@@ -39,11 +39,8 @@ const ConfigYamlPage: React.FC<{
         }}
         value={configData}
         onChange={(v) => {
-          if (v) {
-            // setConfigData(YAML.stringify(YAML.parse(v)))
-            setConfigData(v)
-            setUpdated(true)
-          }
+          setConfigData(v ?? '')
+          onDirty()
         }}
       />
     </ProCard>
