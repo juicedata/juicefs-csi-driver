@@ -283,16 +283,16 @@ func collectPatchContributions(mp config.MountPodPatch, seenVolumes map[string]s
 			break
 		}
 	}
-	if mp.InitContainers != nil {
+	if len(mp.InitContainers) > 0 {
 		add("initContainers", "replace")
 	}
-	if mp.Env != nil {
+	if len(mp.Env) > 0 {
 		add("env", "replace")
 	}
-	if mp.MountOptions != nil {
+	if len(mp.MountOptions) > 0 {
 		add("mountOptions", "replace")
 	}
-	if mp.CacheDirs != nil {
+	if len(mp.CacheDirs) > 0 {
 		add("cacheDirs", "replace")
 	}
 	return out

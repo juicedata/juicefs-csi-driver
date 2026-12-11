@@ -53,6 +53,13 @@ import {
 } from '@/types/config.ts'
 import { OriginConfig, PVCWithPod } from '@/types/k8s.ts'
 import {
+  envVarNameRe,
+  isValidGoDuration,
+  isValidK8sKey,
+  isValidLabelValue,
+  isValidQuantity,
+} from '@/utils/k8s-validation.ts'
+import {
   analyzePatchConflicts,
   buildSelectorConfigYamlFromForm,
   formatMatchExpressions,
@@ -246,6 +253,10 @@ const ConfigTablePage: React.FC<{
   }, [])
 
   const serializeForm = useCallback((): string | null => {
+    if (parseError) {
+      setError(parseError)
+      return null
+    }
     const allValues = formRef.current?.getFieldsValue(true) as
       | Config
       | undefined
@@ -257,7 +268,7 @@ const ConfigTablePage: React.FC<{
       setError((e as YAMLParseError).message)
       return null
     }
-  }, [configData, setError])
+  }, [configData, parseError, setError])
 
   const refreshDraftConfigNow = useCallback(() => {
     clearRefreshTimer()
@@ -301,6 +312,10 @@ const ConfigTablePage: React.FC<{
     }
     formBridgeRef.current = {
       validate: async () => {
+        if (parseError) {
+          setError(parseError)
+          return false
+        }
         if (!formRef.current) return true
         try {
           await formRef.current.validateFields()
@@ -319,22 +334,123 @@ const ConfigTablePage: React.FC<{
           }
           return false
         }
-        // Also validate collapsed (unmounted) patches for managed annotation conflicts.
+        // Collapsed patches are unmounted (destroyOnHidden), so validate the
+        // complete raw form state across all patches before serialization.
         const allValues = formRef.current.getFieldsValue(true) as
           | Config
           | undefined
         const patches = allValues?.mountPodPatches ?? []
+        const failPatch = (index: number, msg: string) => {
+          onUpdateExpandedIndices((prev) => {
+            if (prev.has(index)) return prev
+            const next = new Set(prev)
+            next.add(index)
+            return next
+          })
+          setError(`#${index + 1}: ${msg}`)
+          return false
+        }
         for (let i = 0; i < patches.length; i++) {
-          for (const kv of patches[i]?.annotations ?? []) {
+          const patch = patches[i]
+          if (!patch) continue
+          if (
+            patch.deleteDelay?.trim() &&
+            !isValidGoDuration(patch.deleteDelay.trim())
+          ) {
+            return failPatch(
+              i,
+              `Invalid duration "${patch.deleteDelay}", examples: 30s, 5m, 1h30m, 0s`,
+            )
+          }
+          if (!patch.clearResources && patch.resources) {
+            const checks: Array<[string, unknown]> = [
+              ['resources.requests.cpu', patch.resources.requests?.cpu],
+              ['resources.requests.memory', patch.resources.requests?.memory],
+              ['resources.limits.cpu', patch.resources.limits?.cpu],
+              ['resources.limits.memory', patch.resources.limits?.memory],
+            ]
+            for (const [field, qty] of checks) {
+              if (!isValidQuantity(qty)) {
+                return failPatch(i, `${field}: invalid quantity "${String(qty)}"`)
+              }
+            }
+          }
+          for (const kv of patch.labels ?? []) {
+            if (kv?.key && !isValidK8sKey(kv.key)) {
+              return failPatch(i, `labels: invalid key "${kv.key}"`)
+            }
+            if (kv?.value && !isValidLabelValue(kv.value)) {
+              return failPatch(i, `labels: invalid value "${kv.value}"`)
+            }
+          }
+          for (const kv of patch.annotations ?? []) {
             const key = kv?.key?.trim()
+            if (kv?.key && !isValidK8sKey(kv.key)) {
+              return failPatch(i, `annotations: invalid key "${kv.key}"`)
+            }
             if (key && isManagedAnnotationKey(key)) {
-              setError(
-                `#${i + 1}: ${intl.formatMessage(
-                  { id: 'annotationManagedHint' },
-                  { key },
-                )}`,
+              return failPatch(
+                i,
+                intl.formatMessage({ id: 'annotationManagedHint' }, { key }),
               )
-              return false
+            }
+          }
+          for (const cd of patch.cacheDirs ?? []) {
+            if (!cd?.type) {
+              return failPatch(i, 'cacheDirs: Please select cache type!')
+            }
+            if (cd.type === 'HostPath' && !cd.path?.trim()) {
+              return failPatch(
+                i,
+                'cacheDirs: Path is required when type is HostPath!',
+              )
+            }
+            if (cd.type === 'PVC' && !cd.name?.trim()) {
+              return failPatch(
+                i,
+                'cacheDirs: Name is required when type is PVC!',
+              )
+            }
+            if (
+              cd.type === 'EmptyDir' &&
+              cd.sizeLimit &&
+              !isValidQuantity(cd.sizeLimit)
+            ) {
+              return failPatch(
+                i,
+                `cacheDirs.sizeLimit: invalid quantity "${cd.sizeLimit}"`,
+              )
+            }
+          }
+          for (const env of patch.env ?? []) {
+            const name = env?.name?.trim()
+            if (!name) {
+              return failPatch(i, 'env: Name is required!')
+            }
+            if (!envVarNameRe.test(name)) {
+              return failPatch(i, `env: invalid environment variable name "${name}"`)
+            }
+            if (env.valueType === 'configMapKeyRef') {
+              if (!env.valueFrom?.configMapKeyRef?.name?.trim()) {
+                return failPatch(
+                  i,
+                  `env[${name}]: ConfigMap name is required!`,
+                )
+              }
+              if (!env.valueFrom?.configMapKeyRef?.key?.trim()) {
+                return failPatch(i, `env[${name}]: Key is required!`)
+              }
+            } else if (env.valueType === 'secretKeyRef') {
+              if (!env.valueFrom?.secretKeyRef?.name?.trim()) {
+                return failPatch(i, `env[${name}]: Secret name is required!`)
+              }
+              if (!env.valueFrom?.secretKeyRef?.key?.trim()) {
+                return failPatch(i, `env[${name}]: Key is required!`)
+              }
+            } else if (env.valueType === 'fieldRef') {
+              if (!env.valueFrom?.fieldRef?.fieldPath?.trim()) {
+                return failPatch(i, `env[${name}]: Field path is required!`)
+              }
             }
           }
         }
@@ -345,7 +461,15 @@ const ConfigTablePage: React.FC<{
     return () => {
       formBridgeRef.current = null
     }
-  }, [edit, formBridgeRef, intl, serializeForm, setError])
+  }, [
+    edit,
+    formBridgeRef,
+    intl,
+    onUpdateExpandedIndices,
+    parseError,
+    serializeForm,
+    setError,
+  ])
 
   const [, selectorActions] = useConfigPVCSelector()
   const [draftPVCs, setDraftPVCs] = useState<PVCWithPod[][] | undefined>()
