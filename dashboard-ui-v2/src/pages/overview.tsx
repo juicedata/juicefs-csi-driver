@@ -327,13 +327,13 @@ const Overview: React.FC = () => {
               <FormattedMessage id="healthWarning" values={{ warnings }} />
             }
           />
-        ) : (
+        ) : !data.errors?.length ? (
           <Alert
             type="success"
             showIcon
             message={<FormattedMessage id="healthOk" />}
           />
-        )}
+        ) : null}
         {!!data.errors?.length && (
           <Alert
             type="warning"

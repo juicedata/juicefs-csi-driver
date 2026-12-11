@@ -20,13 +20,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/services/pods"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
@@ -128,5 +133,96 @@ func TestCollectEventsUsesSeriesLastObservedTime(t *testing.T) {
 	}
 	if got.Count != 12 {
 		t.Fatalf("expected Count=12, got %d", got.Count)
+	}
+}
+
+func TestContainerCreating(t *testing.T) {
+	pod := func(node string, initStatuses, appStatuses []corev1.ContainerStatus) *corev1.Pod {
+		return &corev1.Pod{
+			Spec: corev1.PodSpec{NodeName: node},
+			Status: corev1.PodStatus{
+				InitContainerStatuses: initStatuses,
+				ContainerStatuses:     appStatuses,
+			},
+		}
+	}
+	waiting := func(reason string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}
+	}
+	running := func() corev1.ContainerStatus {
+		return corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
+	}
+	terminated := func(code int32) corev1.ContainerStatus {
+		return corev1.ContainerStatus{State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code}}}
+	}
+
+	tests := []struct {
+		name string
+		pod  *corev1.Pod
+		want bool
+	}{
+		{"unscheduled", pod("", nil, nil), false},
+		{"scheduled without statuses yet", pod("node-1", nil, nil), true},
+		{"app container creating", pod("node-1", nil, []corev1.ContainerStatus{waiting("ContainerCreating")}), true},
+		{"app image pull backoff", pod("node-1", nil, []corev1.ContainerStatus{waiting("ImagePullBackOff")}), false},
+		{"init container creating", pod("node-1", []corev1.ContainerStatus{waiting("ContainerCreating")}, []corev1.ContainerStatus{waiting("PodInitializing")}), true},
+		{"init container running", pod("node-1", []corev1.ContainerStatus{running()}, []corev1.ContainerStatus{waiting("PodInitializing")}), false},
+		{"init container crashloop", pod("node-1", []corev1.ContainerStatus{waiting("CrashLoopBackOff")}, []corev1.ContainerStatus{waiting("PodInitializing")}), false},
+		{"init container failed", pod("node-1", []corev1.ContainerStatus{terminated(1)}, []corev1.ContainerStatus{waiting("PodInitializing")}), false},
+		{"init succeeded app creating", pod("node-1", []corev1.ContainerStatus{terminated(0)}, []corev1.ContainerStatus{waiting("ContainerCreating")}), true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := containerCreating(tt.pod); got != tt.want {
+				t.Errorf("containerCreating() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetPodAllowsDashboardPodInSysNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	reader := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "kube-system",
+				Name:      "juicefs-csi-dashboard-1",
+				Labels:    map[string]string{"app": "juicefs-csi-dashboard"},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dashboard"}}},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "other-ns",
+				Name:      "juicefs-csi-dashboard-1",
+				Labels:    map[string]string{"app": "juicefs-csi-dashboard"},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dashboard"}}},
+		},
+	).Build()
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	(&API{
+		sysNamespace: "kube-system",
+		cachedReader: reader,
+		mgrClient:    reader,
+		podSvc:       &SimpleMockPodService{},
+	}).Handle(router.Group("/api/v1"))
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/pod/kube-system/juicefs-csi-dashboard-1/", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("sysNamespace dashboard pod status = %d, want 200", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/pod/other-ns/juicefs-csi-dashboard-1/", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("other-ns dashboard pod status = %d, want 404", w.Code)
 	}
 }
