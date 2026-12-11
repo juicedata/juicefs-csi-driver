@@ -444,4 +444,8 @@ export default {
   smoothUpgradeDisabled: '平滑升级已被禁用。',
   forceUpgrade: '强制升级',
   forceUpgradeHint: '不等待预览结果，立即创建升级任务',
+  showFullDiffSetting: '完整配置',
+  diffCurrentConfig: '当前配置',
+  diffTargetConfig: '目标配置',
+  diffNoVisibleChanges: '未检测到可见配置字段变化，可能是由于 CSI 版本升级或内部配置哈希变化触发了重建。',
 }

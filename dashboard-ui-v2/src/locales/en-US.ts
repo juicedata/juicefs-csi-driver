@@ -451,4 +451,8 @@ export default {
   forceUpgrade: 'Force',
   forceUpgradeHint:
     'Create the upgrade job now without waiting for the preview result',
+  showFullDiffSetting: 'Full setting',
+  diffCurrentConfig: 'Current',
+  diffTargetConfig: 'Target',
+  diffNoVisibleChanges: 'No visible configuration differences found. This upgrade may be triggered by a CSI driver version update or internal hash change.',
 }

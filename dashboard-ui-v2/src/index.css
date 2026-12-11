@@ -104,6 +104,44 @@ body {
   margin: auto;
 }
 
+.upgrade-job-modal,
+.pod-diff-modal {
+  top: min(64px, 6vh);
+  height: auto;
+  margin: 0 auto;
+}
+
+.upgrade-job-modal .ant-modal-content,
+.pod-diff-modal .ant-modal-content {
+  width: 100%;
+  height: auto;
+}
+
+.upgrade-job-modal .ant-modal-body,
+.pod-diff-modal .ant-modal-body {
+  height: auto;
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+}
+
+.upgrade-job-modal-controls {
+  margin-bottom: 12px;
+}
+
+.pod-diff-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pod-diff-modal-body {
+  max-height: 65vh;
+  overflow: auto;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+}
+
 .patch-form-string-item {
   width: 80%;
 }

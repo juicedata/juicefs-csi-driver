@@ -42,6 +42,7 @@ export function useConfigDiff(
   uniqueId: string,
   pageSize?: number,
   current?: number,
+  enabled: boolean = true,
 ) {
   const size = pageSize || 20
   const currentPage = current || 1
@@ -51,6 +52,8 @@ export function useConfigDiff(
     total: number
     pods: PodDiffConfig[]
   }>(
-    `/api/v1/config/diff?nodeName=${node}&uniqueIds=${uniqueId}&pageSize=${size}&current=${currentPage}`,
+    enabled
+      ? `/api/v1/config/diff?nodeName=${node}&uniqueIds=${uniqueId}&pageSize=${size}&current=${currentPage}`
+      : null,
   )
 }

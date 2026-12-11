@@ -805,44 +805,75 @@ func GenPodDiffs(mountPods []corev1.Pod, shouldDiff bool, pvs []corev1.Persisten
 	pvMap := make(map[string]*corev1.PersistentVolume)
 	pvcMap := make(map[string]*corev1.PersistentVolumeClaim)
 	secretMap := make(map[string]*corev1.Secret)
-	custSecretMap := make(map[string]*corev1.Secret)
-	for _, pv := range pvs {
-		pvMap[pv.Name] = &pv
+	custSecretByNSName := make(map[string]*corev1.Secret)
+	custSecretByName := make(map[string]*corev1.Secret)
+	for i := range pvs {
+		pvMap[pvs[i].Name] = &pvs[i]
 	}
-	for _, pvc := range pvcs {
-		pvc2 := pvc
-		pvcMap[pvc.Spec.VolumeName] = &pvc2
+	for i := range pvcs {
+		pvcMap[pvcs[i].Spec.VolumeName] = &pvcs[i]
 	}
-	for _, secret := range secrets {
-		secret2 := secret
-		uniqueId := getUniqueIdFromSecretName(secret2.Name)
+	for i := range secrets {
+		s := &secrets[i]
+		uniqueId := getUniqueIdFromSecretName(s.Name)
 		if uniqueId != "" {
-			secretMap[uniqueId] = &secret2
+			secretMap[uniqueId] = s
 		}
-		custSecretMap[secret2.Name] = &secret2
+		custSecretByNSName[s.Namespace+"/"+s.Name] = s
+		custSecretByName[s.Name] = s
 	}
 
 	var needUpdatePods []corev1.Pod
 	var podDiffs []PodDiff
 	for _, pod := range mountPods {
 		po := pod
-		pv := pvMap[po.Annotations[common.UniqueId]]
+		uniqueId := po.Annotations[common.UniqueId]
+		pv := pvMap[uniqueId]
+		pvc := pvcMap[uniqueId]
+		pvcSecret := secretMap[uniqueId]
 		var custSecret *corev1.Secret
 		if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
-			custSecret = custSecretMap[pv.Spec.CSI.NodePublishSecretRef.Name]
+			ref := pv.Spec.CSI.NodePublishSecretRef
+			if ref.Namespace != "" {
+				custSecret = custSecretByNSName[ref.Namespace+"/"+ref.Name]
+			}
+			if custSecret == nil {
+				custSecret = custSecretByName[ref.Name]
+			}
 		}
-		diff, err := DiffConfigWithNode(&po, pv, pvcMap[po.Annotations[common.UniqueId]], secretMap[po.Annotations[common.UniqueId]], custSecret, nodeMap[po.Spec.NodeName])
+		node := nodeMap[po.Spec.NodeName]
+
+		newSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
-			return nil, nil, err
+			batchLog.Error(err, "revert setting for pod failed, skip", "pod", po.Name)
+			continue
 		}
+		if err = newSetting.ReNew(&po, pvc, pv, custSecret); err != nil {
+			batchLog.Error(err, "renew setting for pod failed, skip", "pod", po.Name)
+			continue
+		}
+		diff := newSetting.HashVal != po.Labels[common.PodJuiceHashLabelKey]
 		if !diff && shouldDiff {
 			// no diff config and should diff, skip
 			continue
 		}
-		oldSetting, newSetting, err := config.GetDiffWithNode(&po, pvcMap[po.Annotations[common.UniqueId]], pv, secretMap[po.Annotations[common.UniqueId]], custSecret, nodeMap[po.Spec.NodeName])
+
+		oldSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
-			return nil, nil, err
+			batchLog.Error(err, "revert old setting for pod failed, skip", "pod", po.Name)
+			continue
 		}
+		secretOutdated := pvcSecret == nil ||
+			config.GenHashOfSetting(batchLog, *oldSetting) != po.Labels[common.PodJuiceHashLabelKey]
+		if secretOutdated {
+			syncOldSettingFromMountPod(oldSetting, newSetting, &po)
+		}
+
+		newSetting = newSetting.Safe(oldSetting)
+		oldSetting = oldSetting.Safe(nil)
+		normalizeSettingForDiff(oldSetting)
+		normalizeSettingForDiff(newSetting)
+
 		needUpdatePods = append(needUpdatePods, po)
 		pd := PodDiff{
 			Pod:        po,
