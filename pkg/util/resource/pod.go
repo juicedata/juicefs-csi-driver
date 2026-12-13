@@ -19,9 +19,11 @@ package resource
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -367,6 +369,70 @@ func ShouldDelay(ctx context.Context, pod *corev1.Pod, Client *k8s.K8sClient) (s
 		return false, nil
 	}
 	return time.Now().Before(delayAt), nil
+}
+
+// ErrStagingNotRead tells that the staging blocks of a mount pod are not read, so they may not be uploaded yet
+var ErrStagingNotRead = errors.New("its staging blocks are not read yet")
+
+// StagingUploaded returns nil once the mount of the mount pod has uploaded all its staging blocks,
+// and an error while it has not, or when it can't tell.
+func StagingUploaded(ctx context.Context, pod *corev1.Pod) error {
+	mntPath, _, err := util.GetMountPathOfPod(*pod)
+	if err != nil {
+		return err
+	}
+	statsFile := path.Join(mntPath, util.GetJfsInternalFileName(pod, ".stats"))
+	var stats []byte
+	// reading the file is a request to the mount, which may not answer
+	err = util.DoWithTimeout(ctx, 5*time.Second, func(ctx context.Context) (err error) {
+		stats, err = os.ReadFile(statsFile)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("can't read %s: %w", statsFile, err)
+	}
+	for _, line := range strings.Split(string(stats), "\n") {
+		if value, ok := strings.CutPrefix(line, "juicefs_staging_blocks "); ok {
+			blocks, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return fmt.Errorf("can't parse %q in %s: %w", line, statsFile, err)
+			}
+			if blocks != 0 {
+				return fmt.Errorf("%d staging blocks are not uploaded yet", blocks)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("no juicefs_staging_blocks in %s", statsFile)
+}
+
+// HoldForStaging returns an error, to keep the mount of the mount pod, when notUploaded tells that
+// its staging blocks may not be uploaded yet. It tells so in an event of the mount pod when it
+// starts to keep the mount, and in a warning every 10 minutes after.
+func HoldForStaging(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, notUploaded error) error {
+	if notUploaded == nil {
+		return nil
+	}
+	err := fmt.Errorf("keep the mount of %s until its staging blocks are uploaded: %w", pod.Name, notUploaded)
+	eventType, message := corev1.EventTypeNormal, err.Error()
+	if warnAt, e := util.GetTime(pod.Annotations[common.FlushStagingWarnAtKey]); e == nil {
+		if time.Now().Before(warnAt) {
+			return err
+		}
+		eventType = corev1.EventTypeWarning
+		message += fmt.Sprintf("; to unmount it anyway, remove annotation %s from the mount pod", common.FlushStagingKey)
+	}
+	nextWarnAt := time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339)
+	if e := AddPodAnnotation(ctx, client, pod.Name, pod.Namespace, map[string]string{common.FlushStagingWarnAtKey: nextWarnAt}); e != nil {
+		resourceLog.Error(e, "can't set when to warn next", "podName", pod.Name)
+	}
+	// the event needs the kind of its object to be listed with the pod
+	po := pod.DeepCopy()
+	po.Kind, po.APIVersion = "Pod", "v1"
+	if e := client.CreateEvent(ctx, *po, eventType, "StagingNotUploaded", message); e != nil {
+		resourceLog.Error(e, "can't create event", "podName", pod.Name)
+	}
+	return err
 }
 
 func GetPVWithVolumeHandleOrAppInfo(ctx context.Context, client *k8s.K8sClient, volumeHandle string, volCtx map[string]string) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, error) {

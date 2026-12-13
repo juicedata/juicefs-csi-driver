@@ -22,9 +22,13 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -36,8 +40,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	k8sexec "k8s.io/utils/exec"
 	"k8s.io/utils/mount"
 
@@ -1190,6 +1196,349 @@ var _ = Describe("pod handler", Ordered, func() {
 				_, err := d.podErrorHandler(ctx, pod)
 				Expect(err).Should(BeNil())
 			})
+		})
+	})
+})
+
+var _ = Describe("Keeping a mount until its staging blocks are uploaded", func() {
+	var (
+		ctx          = context.Background()
+		flushStaging = map[string]string{common.FlushStagingKey: common.True}
+		d            *PodDriver
+		patches      []*Patches
+		mntPath      string
+		mu           sync.Mutex
+		umounted     []string
+		stopped      []string
+	)
+	BeforeEach(func() {
+		passfd.InitTestFds()
+		d = NewPodDriver(&k8sclient.K8sClient{Interface: fake.NewSimpleClientset()}, mount.SafeFormatAndMount{
+			Interface: mount.New(""),
+			Exec:      k8sexec.New(),
+		}, &corev1.PodList{})
+		var err error
+		mntPath, err = os.MkdirTemp("", "jfs-mnt")
+		Expect(err).Should(BeNil())
+		DeferCleanup(os.RemoveAll, mntPath)
+		mu.Lock()
+		umounted, stopped = nil, nil
+		mu.Unlock()
+		patches = append(patches,
+			ApplyFunc(util.GetMountPathOfPod, func(pod corev1.Pod) (string, string, error) {
+				return mntPath, pod.Name, nil
+			}),
+			ApplyFunc(util.UmountPath, func(_ context.Context, sourcePath string, _ bool) error {
+				mu.Lock()
+				defer mu.Unlock()
+				umounted = append(umounted, sourcePath)
+				return nil
+			}),
+			ApplyMethod(reflect.TypeOf(passfd.GlobalFds), "StopFd", func(_ *passfd.Fds, _ context.Context, pod *corev1.Pod) {
+				mu.Lock()
+				defer mu.Unlock()
+				stopped = append(stopped, pod.Name)
+			}),
+		)
+	})
+	AfterEach(func() {
+		for _, patch := range patches {
+			patch.Reset()
+		}
+		patches = nil
+	})
+
+	umounts := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), umounted...)
+	}
+	fdStops := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), stopped...)
+	}
+	newMountPod := func(name string, annotations map[string]string) *corev1.Pod {
+		anno := map[string]string{common.UniqueId: name}
+		for k, v := range annotations {
+			anno[k] = v
+		}
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        name,
+				Annotations: anno,
+				Labels: map[string]string{
+					common.PodJuiceHashLabelKey: name,
+					common.PodUniqueIdLabelKey:  name,
+				},
+				Finalizers: []string{common.Finalizer},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    common.MountContainerName,
+					Image:   "juicedata/mount:ce-v1.4.2",
+					Command: []string{"sh", "-c", "exec /bin/mount.juicefs redis://127.0.0.1/6379 /jfs/" + name},
+				}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  common.MountContainerName,
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				}},
+			},
+		}
+	}
+	deletingMountPod := func(name string, annotations map[string]string) *corev1.Pod {
+		pod := newMountPod(name, annotations)
+		pod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+		return pod
+	}
+	writeStats := func(file string, blocks int) {
+		stats := fmt.Sprintf("juicefs_fuse_ops_total 42\njuicefs_staging_blocks %d\njuicefs_staging_block_bytes %d\n", blocks, blocks<<22)
+		Expect(os.WriteFile(path.Join(mntPath, file), []byte(stats), 0444)).Should(Succeed())
+	}
+	eventMessages := func(eventType string) []string {
+		list, err := d.Client.CoreV1().Events("").List(ctx, metav1.ListOptions{})
+		Expect(err).Should(BeNil())
+		var messages []string
+		for _, e := range list.Items {
+			if e.Type == eventType {
+				messages = append(messages, e.Message)
+			}
+		}
+		return messages
+	}
+	createPod := func(pod *corev1.Pod) {
+		_, err := d.Client.CreatePod(ctx, pod)
+		Expect(err).Should(BeNil())
+	}
+	getPod := func(pod *corev1.Pod) (*corev1.Pod, error) {
+		return d.Client.GetPod(ctx, pod.Name, pod.Namespace)
+	}
+
+	Context("when no app pod uses the mount any more", func() {
+		It("keeps the mount and the mount pod while staging blocks are not uploaded", func() {
+			pod := newMountPod("flush-held", flushStaging)
+			writeStats(".stats", 3)
+			createPod(pod)
+
+			result, err := d.checkAnnotations(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueImmediately).Should(BeFalse())
+			Expect(result.RequeueAfter).Should(BeNumerically(">", 0))
+			Expect(umounts()).Should(BeEmpty())
+			Expect(fdStops()).Should(BeEmpty())
+			_, err = getPod(pod)
+			Expect(err).Should(BeNil())
+			Expect(eventMessages(corev1.EventTypeNormal)).Should(ContainElement(ContainSubstring("3 staging blocks")))
+		})
+
+		It("reads the prefixed stats file when the mount uses prefix-internal", func() {
+			pod := newMountPod("flush-prefixed", flushStaging)
+			pod.Spec.Containers[0].Command[2] += " -o prefix-internal"
+			writeStats(".stats", 0)
+			writeStats(".jfs.stats", 2)
+			createPod(pod)
+
+			result, err := d.checkAnnotations(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueAfter).Should(BeNumerically(">", 0))
+			Expect(umounts()).Should(BeEmpty())
+			Expect(eventMessages(corev1.EventTypeNormal)).Should(ContainElement(ContainSubstring("2 staging blocks")))
+		})
+
+		It("keeps the mount when its stats can't be read", func() {
+			// no stats file, as on a path the mount is gone from
+			pod := newMountPod("flush-unread", flushStaging)
+			createPod(pod)
+
+			result, err := d.checkAnnotations(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueAfter).Should(BeNumerically(">", 0))
+			Expect(umounts()).Should(BeEmpty())
+			Expect(fdStops()).Should(BeEmpty())
+			_, err = getPod(pod)
+			Expect(err).Should(BeNil())
+		})
+
+		It("unmounts and deletes the mount pod once its staging blocks are uploaded", func() {
+			pod := newMountPod("flush-drained", flushStaging)
+			writeStats(".stats", 0)
+			createPod(pod)
+
+			result, err := d.checkAnnotations(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueImmediately).Should(BeTrue())
+			Expect(umounts()).Should(Equal([]string{mntPath}))
+			Expect(fdStops()).Should(Equal([]string{pod.Name}))
+			_, err = getPod(pod)
+			Expect(apierrors.IsNotFound(err)).Should(BeTrue())
+			Expect(eventMessages(corev1.EventTypeWarning)).Should(BeEmpty())
+		})
+
+		It("reads the staging blocks again after removing the refs of deleted app pods", func() {
+			pod := newMountPod("flush-refs", map[string]string{
+				common.FlushStagingKey:       common.True,
+				util.GetReferenceKey(target): target,
+			})
+			writeStats(".stats", 0)
+			createPod(pod)
+
+			result, err := d.checkAnnotations(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueAfter).Should(BeNumerically(">", 0))
+			Expect(umounts()).Should(BeEmpty())
+			current, err := getPod(pod)
+			Expect(err).Should(BeNil())
+			Expect(current.Annotations).ShouldNot(HaveKey(util.GetReferenceKey(target)))
+
+			result, err = d.checkAnnotations(ctx, current)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueImmediately).Should(BeTrue())
+			Expect(umounts()).Should(Equal([]string{mntPath}))
+			_, err = getPod(pod)
+			Expect(apierrors.IsNotFound(err)).Should(BeTrue())
+		})
+
+		It("unmounts at once when the option is not set", func() {
+			pod := newMountPod("flush-off", nil)
+			writeStats(".stats", 3)
+			createPod(pod)
+
+			result, err := d.checkAnnotations(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueImmediately).Should(BeTrue())
+			Expect(umounts()).Should(Equal([]string{mntPath}))
+			Expect(fdStops()).Should(Equal([]string{pod.Name}))
+			_, err = getPod(pod)
+			Expect(apierrors.IsNotFound(err)).Should(BeTrue())
+			Expect(eventMessages(corev1.EventTypeNormal)).Should(BeEmpty())
+		})
+	})
+
+	Context("when the mount pod is being deleted", func() {
+		It("keeps the mount and the finalizer while the mount container runs", func() {
+			pod := deletingMountPod("flush-deleting-running", flushStaging)
+			createPod(pod)
+
+			result, err := d.podDeletedHandler(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueAfter).Should(BeNumerically(">", 0))
+			Expect(umounts()).Should(BeEmpty())
+			Expect(fdStops()).Should(BeEmpty())
+			current, err := getPod(pod)
+			Expect(err).Should(BeNil())
+			Expect(current.Finalizers).Should(ContainElement(common.Finalizer))
+		})
+
+		It("cleans up once the mount container has exited", func() {
+			pod := deletingMountPod("flush-deleting-exited", flushStaging)
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+			createPod(pod)
+
+			_, err := d.podDeletedHandler(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(umounts()).Should(Equal([]string{mntPath}))
+			Expect(fdStops()).Should(Equal([]string{pod.Name}))
+			current, err := getPod(pod)
+			Expect(err).Should(BeNil())
+			Expect(current.Finalizers).ShouldNot(ContainElement(common.Finalizer))
+		})
+
+		Context("with a FUSE mount that may get stuck", func() {
+			var podGets atomic.Int32
+			// stuckMountPod is a deleted mount pod, kept while its container runs, whose
+			// stuck check polls the API server until the pod is gone or not deleted
+			stuckMountPod := func(name string, getPod func() (runtime.Object, error)) *corev1.Pod {
+				pod := deletingMountPod(name, flushStaging)
+				pod.UID = types.UID(name)
+				grace := int64(3600)
+				pod.Spec.TerminationGracePeriodSeconds = &grace
+				createPod(pod)
+				DeferCleanup(func() {
+					// the stuck checks still in flight return at their next poll
+					_ = d.Client.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{})
+				})
+				podGets.Store(0)
+				d.Client.Interface.(*fake.Clientset).PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.(k8stesting.GetAction).GetName() != pod.Name {
+						return false, nil, nil
+					}
+					podGets.Add(1)
+					if getPod == nil {
+						return false, nil, nil
+					}
+					obj, err := getPod()
+					return true, obj, err
+				})
+				patches = append(patches, ApplyFunc(util.GetSavedFuseDevMinor, func(string) (uint32, bool) {
+					return 7, true
+				}))
+				return pod
+			}
+
+			It("polls the mount pod from one stuck check however often it is handled", func() {
+				pod := stuckMountPod("flush-deleting-stuck-check", nil)
+
+				for i := 0; i < 5; i++ {
+					result, err := d.podDeletedHandler(ctx, pod)
+					Expect(err).Should(BeNil())
+					Expect(result.RequeueAfter).Should(BeNumerically(">", 0))
+				}
+
+				Eventually(podGets.Load).Should(BeNumerically(">=", 1))
+				Consistently(podGets.Load, time.Second).Should(BeEquivalentTo(1))
+			})
+
+			It("checks the mount pod again once its last stuck check has returned", func() {
+				pod := stuckMountPod("flush-deleting-check-again", func() (runtime.Object, error) {
+					return nil, apierrors.NewNotFound(corev1.Resource("pods"), "flush-deleting-check-again")
+				})
+
+				Eventually(func() int32 {
+					_, err := d.podDeletedHandler(ctx, pod)
+					Expect(err).Should(BeNil())
+					return podGets.Load()
+				}).Should(BeNumerically(">=", 2))
+			})
+		})
+
+		It("cleans up a mount pod deleted before its container started", func() {
+			pod := deletingMountPod("flush-deleting-never-started", flushStaging)
+			pod.Status.ContainerStatuses = nil
+			createPod(pod)
+
+			_, err := d.podDeletedHandler(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(umounts()).Should(Equal([]string{mntPath}))
+			current, err := getPod(pod)
+			Expect(err).Should(BeNil())
+			Expect(current.Finalizers).ShouldNot(ContainElement(common.Finalizer))
+		})
+
+		It("cleans up at once when the option is not set", func() {
+			pod := deletingMountPod("flush-deleting-off", nil)
+			createPod(pod)
+
+			_, err := d.podDeletedHandler(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(umounts()).Should(Equal([]string{mntPath}))
+			Expect(fdStops()).Should(Equal([]string{pod.Name}))
+			current, err := getPod(pod)
+			Expect(err).Should(BeNil())
+			Expect(current.Finalizers).ShouldNot(ContainElement(common.Finalizer))
 		})
 	})
 })

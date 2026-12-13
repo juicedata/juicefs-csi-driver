@@ -50,10 +50,15 @@ import (
 const (
 	defaultCheckoutTimeout   = 5 * time.Second
 	defaultTargetMountCounts = 5
+	// how often to check again a mount kept for its staging blocks
+	flushStagingCheckInterval = 10 * time.Second
 )
 
 var (
 	podDriverLog = klog.NewKlogr().WithName("pod-driver")
+	// UIDs of the mount pods whose stuck check is running, kept out of PodDriver
+	// as a new PodDriver handles each reconcile
+	stuckChecks sync.Map
 )
 
 type PodDriver struct {
@@ -251,6 +256,12 @@ func (p *PodDriver) refreshNodePods(ctx context.Context) error {
 // 2. delete ref that target pod is not found
 func (p *PodDriver) checkAnnotations(ctx context.Context, pod *corev1.Pod) (Result, error) {
 	log := util.GenLog(ctx, podDriverLog, "")
+	// read the staging blocks of a mount no target refers to before taking the lock,
+	// as reading them is a request to the mount
+	notUploaded := resource.ErrStagingNotRead
+	if pod.Annotations[common.FlushStagingKey] == common.True && pod.DeletionTimestamp == nil && len(resource.GetAllRefKeys(*pod)) == 0 {
+		notUploaded = resource.StagingUploaded(ctx, pod)
+	}
 	// check refs in mount pod, the corresponding pod exists or not
 	unlock, err := config.LockPod(ctx, config.GetPodLockKey(pod, ""))
 	if err != nil {
@@ -311,6 +322,13 @@ func (p *PodDriver) checkAnnotations(ctx context.Context, pod *corev1.Pod) (Resu
 			return Result{}, err
 		}
 		if !shouldDelay {
+			// keep the mount until its staging blocks are uploaded
+			if pod.Annotations[common.FlushStagingKey] == common.True {
+				if err := resource.HoldForStaging(ctx, p.Client, pod, notUploaded); err != nil {
+					log.Info("There are no refs in pod annotation, keep it", "reason", err.Error())
+					return Result{RequeueAfter: flushStagingCheckInterval}, nil
+				}
+			}
 			// close socket
 			sourcePath, _, err := util.GetMountPathOfPod(*pod)
 			if err == nil {
@@ -546,6 +564,11 @@ func (p *PodDriver) podDeletedHandler(ctx context.Context, pod *corev1.Pod) (Res
 
 	// if no reference, clean up
 	if len(existTargets) == 0 && !hasAvailPod {
+		// keep the mount while the mount container runs, it may still upload staging blocks, e.g. in its preStop
+		if pod.Annotations[common.FlushStagingKey] == common.True && isMountContainerRunning(pod) {
+			log.Info("Mount container is running, keep the mount until it exits")
+			return Result{RequeueAfter: flushStagingCheckInterval}, nil
+		}
 		if res, err := p.cleanBeforeDeleted(ctx, pod); err != nil {
 			return res, err
 		}
@@ -593,6 +616,15 @@ func (p *PodDriver) podDeletedHandler(ctx context.Context, pod *corev1.Pod) (Res
 		return Result{}, err
 	}
 	return Result{}, nil
+}
+
+func isMountContainerRunning(pod *corev1.Pod) bool {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == common.MountContainerName {
+			return status.State.Running != nil
+		}
+	}
+	return false
 }
 
 func (p *PodDriver) cleanBeforeDeleted(ctx context.Context, pod *corev1.Pod) (Result, error) {
@@ -1104,6 +1136,11 @@ func (p *PodDriver) checkMountPodStuck(pod *corev1.Pod) {
 		log.Info("can't find devMinor of mountPoint, maybe not fuse mount, skip checking", "mount point", mountPoint)
 		return
 	}
+	// the pod is handled again while it's kept, one check of it is enough
+	if _, running := stuckChecks.LoadOrStore(pod.UID, struct{}{}); running {
+		return
+	}
+	defer stuckChecks.Delete(pod.UID)
 
 	defer util.DeleteFuseDevMinor(pod.Name)
 

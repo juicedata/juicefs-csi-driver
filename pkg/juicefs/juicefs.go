@@ -717,12 +717,38 @@ func (j *juicefs) JfsUnmount(ctx context.Context, volumeId, mountPath string) er
 		log.Info("No mount pod found, skip umount mount pod", "mountPath", mountPath, "uniqueId", uniqueId, "volumeId", volumeId)
 		return nil
 	}
+	// keep the mount, and the ref of the last target, until the staging blocks of the mount are uploaded.
+	// read them before taking the lock, as reading them is a request to the mount
+	flushStaging := mountPod.Annotations[common.FlushStagingKey] == common.True
+	notUploaded := resource.ErrStagingNotRead
+	if flushStaging && isLastTarget(mountPod, mountPath) {
+		notUploaded = resource.StagingUploaded(ctx, mountPod)
+	}
 	unlock, err := config.LockPod(ctx, config.GetPodLockKey(mountPod, ""))
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if flushStaging {
+		// other targets may have been unmounted while waiting for the lock
+		mountPod, err = j.K8sClient.GetPod(ctx, mountPod.Name, mountPod.Namespace)
+		if err != nil {
+			return err
+		}
+		if isLastTarget(mountPod, mountPath) {
+			if err := resource.HoldForStaging(ctx, j.K8sClient, mountPod, notUploaded); err != nil {
+				return err
+			}
+		}
+	}
 	return j.mnt.JUmount(ctx, mountPath, mountPod.Name)
+}
+
+// isLastTarget tells if target is the only target that refers to the mount pod
+func isLastTarget(mountPod *corev1.Pod, target string) bool {
+	refs := resource.GetAllRefKeys(*mountPod)
+	delete(refs, util.GetReferenceKey(target))
+	return len(refs) == 0
 }
 
 func (j *juicefs) CreateTarget(ctx context.Context, target string) error {

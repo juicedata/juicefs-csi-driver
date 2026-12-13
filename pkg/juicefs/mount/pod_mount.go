@@ -683,6 +683,7 @@ func (p *PodMount) AddRefOfMount(ctx context.Context, target string, podName str
 		annotation[key] = target
 		// delete deleteDelayAt when there ars refs
 		delete(annotation, common.DeleteDelayAtKey)
+		delete(annotation, common.FlushStagingWarnAtKey)
 		return resource.ReplacePodAnnotation(ctx, p.K8sClient, podName, jfsConfig.Namespace, annotation)
 	})
 	if err != nil {
