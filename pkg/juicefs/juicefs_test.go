@@ -1271,6 +1271,26 @@ func Test_juicefs_validTarget(t *testing.T) {
 	}
 }
 
+// versionPods gives each write of a pod a new resourceVersion, as the API server does and the fake client doesn't
+func versionPods(client *fake.Clientset) {
+	tracker := client.Tracker()
+	var version atomic.Int64
+	client.PrependReactor("*", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		switch action.GetVerb() {
+		case "create", "update", "patch":
+		default:
+			return false, nil, nil
+		}
+		_, obj, err := k8stesting.ObjectReaction(tracker)(action)
+		if err != nil {
+			return true, nil, err
+		}
+		pod := obj.(*corev1.Pod)
+		pod.ResourceVersion = fmt.Sprint(version.Add(1))
+		return true, pod, tracker.Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, pod.Namespace)
+	})
+}
+
 var _ = Describe("Unmounting a target of a mount that keeps staging blocks", func() {
 	var (
 		ctx      = context.Background()
@@ -1285,7 +1305,9 @@ var _ = Describe("Unmounting a target of a mount that keeps staging blocks", fun
 		umounted []string
 	)
 	BeforeEach(func() {
-		client = &k8s.K8sClient{Interface: fake.NewSimpleClientset()}
+		fakeClient := fake.NewSimpleClientset()
+		versionPods(fakeClient)
+		client = &k8s.K8sClient{Interface: fakeClient}
 		mounter := mount.SafeFormatAndMount{Interface: mount.New(""), Exec: k8sexec.New()}
 		j = juicefs{
 			K8sClient:          client,
@@ -1365,7 +1387,7 @@ var _ = Describe("Unmounting a target of a mount that keeps staging blocks", fun
 	}
 	writeStats := func(blocks int) {
 		stats := fmt.Sprintf("juicefs_fuse_ops_total 42\njuicefs_staging_blocks %d\njuicefs_staging_block_bytes %d\n", blocks, blocks<<22)
-		Expect(os.WriteFile(path.Join(mntPath, ".stats"), []byte(stats), 0444)).Should(Succeed())
+		Expect(os.WriteFile(path.Join(mntPath, ".stats"), []byte(stats), 0644)).Should(Succeed())
 	}
 	events := func(eventType string) []corev1.Event {
 		list, err := client.CoreV1().Events(config.Namespace).List(ctx, metav1.ListOptions{})
@@ -1461,6 +1483,35 @@ var _ = Describe("Unmounting a target of a mount that keeps staging blocks", fun
 		Expect(umounts()).Should(BeEmpty())
 
 		By("unmounting the target again")
+		Expect(j.JfsUnmount(ctx, volumeId, target)).Should(Succeed())
+		_, err = getPod(pod)
+		Expect(k8serrors.IsNotFound(err)).Should(BeTrue())
+	})
+
+	It("keeps the mount when another target writes to it and is unmounted while it waits for the lock", func() {
+		pod := createMountPod(flushStaging(), target)
+		writeStats(0)
+		var once sync.Once
+		patches = append(patches, ApplyFunc(config.LockPod, func(ctx context.Context, _ string) (func(), error) {
+			once.Do(func() {
+				Expect(resource.AddPodAnnotation(ctx, client, pod.Name, pod.Namespace, map[string]string{util.GetReferenceKey(other): other})).Should(Succeed())
+				writeStats(3)
+				Expect(resource.DelPodAnnotation(ctx, client, pod.Name, pod.Namespace, []string{util.GetReferenceKey(other)})).Should(Succeed())
+			})
+			return func() {}, nil
+		}))
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).ShouldNot(BeNil())
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(target)))
+		Expect(umounts()).Should(BeEmpty())
+
+		By("unmounting the target again, which reads the staging blocks again")
+		Expect(j.JfsUnmount(ctx, volumeId, target)).Should(MatchError(ContainSubstring("3 staging blocks")))
+		writeStats(0)
 		Expect(j.JfsUnmount(ctx, volumeId, target)).Should(Succeed())
 		_, err = getPod(pod)
 		Expect(k8serrors.IsNotFound(err)).Should(BeTrue())

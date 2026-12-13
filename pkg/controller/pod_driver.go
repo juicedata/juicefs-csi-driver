@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -56,6 +57,8 @@ const (
 
 var (
 	podDriverLog = klog.NewKlogr().WithName("pod-driver")
+	// why a deleted mount pod keeps its mount while its mount container runs
+	errMountContainerRunning = errors.New("its mount container is still running")
 	// UIDs of the mount pods whose stuck check is running, kept out of PodDriver
 	// as a new PodDriver handles each reconcile
 	stuckChecks sync.Map
@@ -308,12 +311,17 @@ func (p *PodDriver) checkAnnotations(ctx context.Context, pod *corev1.Pod) (Resu
 	}
 	if existTargets == 0 && pod.DeletionTimestamp == nil {
 		// The pod may have been reused while waiting for the lock.
+		readVersion := pod.ResourceVersion
 		pod, err = p.Client.GetPod(ctx, pod.Name, pod.Namespace)
 		if err != nil {
 			return Result{}, err
 		}
 		if pod.DeletionTimestamp != nil || len(resource.GetAllRefKeys(*pod)) != 0 {
 			return Result{RequeueImmediately: true}, nil
+		}
+		// a target added, written to and removed meanwhile leaves no refs, but changes the version
+		if notUploaded == nil && pod.ResourceVersion != readVersion {
+			notUploaded = resource.ErrStagingChanged
 		}
 
 		var shouldDelay bool
@@ -566,7 +574,8 @@ func (p *PodDriver) podDeletedHandler(ctx context.Context, pod *corev1.Pod) (Res
 	if len(existTargets) == 0 && !hasAvailPod {
 		// keep the mount while the mount container runs, it may still upload staging blocks, e.g. in its preStop
 		if pod.Annotations[common.FlushStagingKey] == common.True && isMountContainerRunning(pod) {
-			log.Info("Mount container is running, keep the mount until it exits")
+			err := resource.HoldForStaging(ctx, p.Client, pod, errMountContainerRunning)
+			log.Info("Mount container is running, keep the mount until it exits", "reason", err.Error())
 			return Result{RequeueAfter: flushStagingCheckInterval}, nil
 		}
 		if res, err := p.cleanBeforeDeleted(ctx, pod); err != nil {

@@ -25,6 +25,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -374,6 +375,12 @@ func ShouldDelay(ctx context.Context, pod *corev1.Pod, Client *k8s.K8sClient) (s
 // ErrStagingNotRead tells that the staging blocks of a mount pod are not read, so they may not be uploaded yet
 var ErrStagingNotRead = errors.New("its staging blocks are not read yet")
 
+// ErrStagingChanged tells that the mount pod changed after its staging blocks were read, so the count may be stale
+var ErrStagingChanged = errors.New("the mount pod changed after its staging blocks were read")
+
+// stats files with a read in flight, so that a mount that doesn't answer holds one read, not one for each check
+var statsReads sync.Map
+
 // StagingUploaded returns nil once the mount of the mount pod has uploaded all its staging blocks,
 // and an error while it has not, or when it can't tell.
 func StagingUploaded(ctx context.Context, pod *corev1.Pod) error {
@@ -382,9 +389,13 @@ func StagingUploaded(ctx context.Context, pod *corev1.Pod) error {
 		return err
 	}
 	statsFile := path.Join(mntPath, util.GetJfsInternalFileName(pod, ".stats"))
+	if _, reading := statsReads.LoadOrStore(statsFile, struct{}{}); reading {
+		return fmt.Errorf("can't read %s: a read of it is still in flight", statsFile)
+	}
 	var stats []byte
-	// reading the file is a request to the mount, which may not answer
+	// reading the file is a request to the mount, which may not answer, and the read goes on until it does
 	err = util.DoWithTimeout(ctx, 5*time.Second, func(ctx context.Context) (err error) {
+		defer statsReads.Delete(statsFile)
 		stats, err = os.ReadFile(statsFile)
 		return err
 	})

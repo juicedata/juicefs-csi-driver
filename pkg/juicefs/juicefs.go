@@ -731,11 +731,16 @@ func (j *juicefs) JfsUnmount(ctx context.Context, volumeId, mountPath string) er
 	defer unlock()
 	if flushStaging {
 		// other targets may have been unmounted while waiting for the lock
+		readVersion := mountPod.ResourceVersion
 		mountPod, err = j.K8sClient.GetPod(ctx, mountPod.Name, mountPod.Namespace)
 		if err != nil {
 			return err
 		}
 		if isLastTarget(mountPod, mountPath) {
+			// a target added, written to and unmounted meanwhile leaves the refs as they were, but not the version
+			if notUploaded == nil && mountPod.ResourceVersion != readVersion {
+				notUploaded = resource.ErrStagingChanged
+			}
 			if err := resource.HoldForStaging(ctx, j.K8sClient, mountPod, notUploaded); err != nil {
 				return err
 			}

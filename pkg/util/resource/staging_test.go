@@ -21,8 +21,10 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -98,6 +100,53 @@ func TestStagingUploadedGivesUpOnAMountThatDoesNotAnswer(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "can't read") {
 		t.Errorf("StagingUploaded() error = %v, want it can't read the stats", err)
+	}
+}
+
+func TestStagingUploadedKeepsOneReadOfAMountThatDoesNotAnswer(t *testing.T) {
+	patches := gomonkey.ApplyFunc(util.GetMountPathOfPod, func(pod corev1.Pod) (string, string, error) {
+		return "/jfs/hung", "", nil
+	})
+	defer patches.Reset()
+	var reads atomic.Int32
+	answer := make(chan struct{})
+	// the mount doesn't answer a read of its stats until answer is closed
+	patches.ApplyFunc(os.ReadFile, func(string) ([]byte, error) {
+		reads.Add(1)
+		<-answer
+		return []byte("juicefs_staging_blocks 0\n"), nil
+	})
+	defer func() {
+		select {
+		case <-answer:
+		default:
+			close(answer)
+		}
+	}()
+
+	for i := 0; i < 5; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		err := StagingUploaded(ctx, &corev1.Pod{})
+		cancel()
+		if err == nil {
+			t.Fatalf("StagingUploaded() = nil while the mount doesn't answer, want an error")
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("%d reads of the stats of the mount, want 1", n)
+	}
+
+	close(answer)
+	// once the mount answers the read in flight, a check reads the stats again
+	deadline := time.Now().Add(time.Second)
+	for StagingUploaded(context.Background(), &corev1.Pod{}) != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("StagingUploaded() still fails after the mount answered")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := reads.Load(); n != 2 {
+		t.Errorf("%d reads of the stats of the mount, want 2", n)
 	}
 }
 

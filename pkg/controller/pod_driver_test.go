@@ -48,6 +48,7 @@ import (
 	"k8s.io/utils/mount"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
+	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/driver/mocks"
 	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/passfd"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
@@ -1200,6 +1201,26 @@ var _ = Describe("pod handler", Ordered, func() {
 	})
 })
 
+// versionPods gives each write of a pod a new resourceVersion, as the API server does and the fake client doesn't
+func versionPods(client *fake.Clientset) {
+	tracker := client.Tracker()
+	var version atomic.Int64
+	client.PrependReactor("*", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		switch action.GetVerb() {
+		case "create", "update", "patch":
+		default:
+			return false, nil, nil
+		}
+		_, obj, err := k8stesting.ObjectReaction(tracker)(action)
+		if err != nil {
+			return true, nil, err
+		}
+		pod := obj.(*corev1.Pod)
+		pod.ResourceVersion = fmt.Sprint(version.Add(1))
+		return true, pod, tracker.Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, pod.Namespace)
+	})
+}
+
 var _ = Describe("Keeping a mount until its staging blocks are uploaded", func() {
 	var (
 		ctx          = context.Background()
@@ -1213,7 +1234,9 @@ var _ = Describe("Keeping a mount until its staging blocks are uploaded", func()
 	)
 	BeforeEach(func() {
 		passfd.InitTestFds()
-		d = NewPodDriver(&k8sclient.K8sClient{Interface: fake.NewSimpleClientset()}, mount.SafeFormatAndMount{
+		fakeClient := fake.NewSimpleClientset()
+		versionPods(fakeClient)
+		d = NewPodDriver(&k8sclient.K8sClient{Interface: fakeClient}, mount.SafeFormatAndMount{
 			Interface: mount.New(""),
 			Exec:      k8sexec.New(),
 		}, &corev1.PodList{})
@@ -1296,7 +1319,7 @@ var _ = Describe("Keeping a mount until its staging blocks are uploaded", func()
 	}
 	writeStats := func(file string, blocks int) {
 		stats := fmt.Sprintf("juicefs_fuse_ops_total 42\njuicefs_staging_blocks %d\njuicefs_staging_block_bytes %d\n", blocks, blocks<<22)
-		Expect(os.WriteFile(path.Join(mntPath, file), []byte(stats), 0444)).Should(Succeed())
+		Expect(os.WriteFile(path.Join(mntPath, file), []byte(stats), 0644)).Should(Succeed())
 	}
 	eventMessages := func(eventType string) []string {
 		list, err := d.Client.CoreV1().Events("").List(ctx, metav1.ListOptions{})
@@ -1310,8 +1333,9 @@ var _ = Describe("Keeping a mount until its staging blocks are uploaded", func()
 		return messages
 	}
 	createPod := func(pod *corev1.Pod) {
-		_, err := d.Client.CreatePod(ctx, pod)
+		created, err := d.Client.CreatePod(ctx, pod)
 		Expect(err).Should(BeNil())
+		pod.ResourceVersion = created.ResourceVersion // as the informer gives the pod
 	}
 	getPod := func(pod *corev1.Pod) (*corev1.Pod, error) {
 		return d.Client.GetPod(ctx, pod.Name, pod.Namespace)
@@ -1407,6 +1431,40 @@ var _ = Describe("Keeping a mount until its staging blocks are uploaded", func()
 			Expect(apierrors.IsNotFound(err)).Should(BeTrue())
 		})
 
+		It("keeps the mount when a target writes to it and is removed while it waits for the lock", func() {
+			pod := newMountPod("flush-stale", flushStaging)
+			writeStats(".stats", 0)
+			createPod(pod)
+			setRef := func(ref bool) {
+				current, err := getPod(pod)
+				Expect(err).Should(BeNil())
+				if ref {
+					current.Annotations[util.GetReferenceKey(target)] = target
+				} else {
+					delete(current.Annotations, util.GetReferenceKey(target))
+				}
+				Expect(d.Client.UpdatePod(ctx, current)).Should(Succeed())
+			}
+			var once sync.Once
+			patches = append(patches, ApplyFunc(config.LockPod, func(context.Context, string) (func(), error) {
+				once.Do(func() {
+					setRef(true)
+					writeStats(".stats", 3)
+					setRef(false)
+				})
+				return func() {}, nil
+			}))
+
+			result, err := d.checkAnnotations(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(result.RequeueAfter).Should(BeNumerically(">", 0))
+			Expect(umounts()).Should(BeEmpty())
+			Expect(fdStops()).Should(BeEmpty())
+			_, err = getPod(pod)
+			Expect(err).Should(BeNil())
+		})
+
 		It("unmounts at once when the option is not set", func() {
 			pod := newMountPod("flush-off", nil)
 			writeStats(".stats", 3)
@@ -1425,6 +1483,33 @@ var _ = Describe("Keeping a mount until its staging blocks are uploaded", func()
 	})
 
 	Context("when the mount pod is being deleted", func() {
+		It("tells that it keeps the mount, as the other holds do", func() {
+			pod := deletingMountPod("flush-deleting-told", flushStaging)
+			createPod(pod)
+
+			_, err := d.podDeletedHandler(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(eventMessages(corev1.EventTypeNormal)).Should(ContainElement(ContainSubstring("mount container")))
+			current, err := getPod(pod)
+			Expect(err).Should(BeNil())
+			Expect(current.Annotations).Should(HaveKey(common.FlushStagingWarnAtKey))
+		})
+
+		It("warns when it has kept the mount for long", func() {
+			passed := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+			pod := deletingMountPod("flush-deleting-warned", map[string]string{
+				common.FlushStagingKey:       common.True,
+				common.FlushStagingWarnAtKey: passed,
+			})
+			createPod(pod)
+
+			_, err := d.podDeletedHandler(ctx, pod)
+
+			Expect(err).Should(BeNil())
+			Expect(eventMessages(corev1.EventTypeWarning)).Should(ContainElement(ContainSubstring(common.FlushStagingKey)))
+		})
+
 		It("keeps the mount and the finalizer while the mount container runs", func() {
 			pod := deletingMountPod("flush-deleting-running", flushStaging)
 			createPod(pod)
