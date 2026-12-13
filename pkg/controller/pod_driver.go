@@ -561,6 +561,16 @@ func (p *PodDriver) podDeletedHandler(ctx context.Context, pod *corev1.Pod) (Res
 	}
 	defer unlock()
 
+	// refs may have been removed since the pod was read, by checkAnnotations or an unmount, so use the pod as it is now
+	pod, err = p.Client.GetPod(ctx, pod.Name, pod.Namespace)
+	if err != nil {
+		return Result{}, ctrlclient.IgnoreNotFound(err)
+	}
+	if !util.ContainsString(pod.GetFinalizers(), common.Finalizer) {
+		log.V(1).Info("Pod has no finalizer, skip deleting")
+		return Result{}, nil
+	}
+
 	for k, v := range pod.Annotations {
 		// annotation is checked in beginning, don't double-check here
 		if k == util.GetReferenceKey(v) {
