@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -674,9 +675,18 @@ func GenPodAttrWithCfg(setting *JfsSetting, volCtx map[string]string, replaceTem
 func MountPodPVName(mountPod *corev1.Pod) string {
 	// in `STORAGE_CLASS_SHARE_MOUNT` mode, the uniqueId is the storageClass name
 	// parse mountpod ref annotation to get the real pv name
-	// maybe has multiple pv, we need to get the first one
-	if resolveMountShareMode(mountPod) != "" {
-		for _, target := range mountPod.Annotations {
+	// maybe has multiple pv, we need to get the first one deterministically
+	if resolveMountShareMode(mountPod) != "" && len(mountPod.Annotations) > 0 {
+		keys := make([]string, 0, len(mountPod.Annotations))
+		for k := range mountPod.Annotations {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			target := mountPod.Annotations[k]
+			if k != util.GetReferenceKey(target) {
+				continue
+			}
 			if pvName := GetPVNameFromTarget(target); pvName != "" {
 				return pvName
 			}

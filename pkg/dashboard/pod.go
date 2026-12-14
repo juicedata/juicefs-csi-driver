@@ -200,7 +200,7 @@ func (api *API) getPodLatestImage() gin.HandlerFunc {
 			globalConfigMu.Lock()
 			defer globalConfigMu.Unlock()
 			if err := config.LoadFromConfigMap(c, api.client); err != nil {
-				return nil, fmt.Errorf("Load config from configmap error: %w", err)
+				return nil, fmt.Errorf("load config from configmap error: %w", err)
 			}
 			setting, err := config.GenSettingAttrWithMountPod(c, api.client, rawPod)
 			if err != nil {
