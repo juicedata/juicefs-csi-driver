@@ -196,11 +196,14 @@ func (api *API) getPodLatestImage() gin.HandlerFunc {
 			c.String(400, "pod %s is not a mount pod", rawPod.Name)
 			return
 		}
+		globalConfigMu.Lock()
 		if err := config.LoadFromConfigMap(c, api.client); err != nil {
+			globalConfigMu.Unlock()
 			c.String(500, "Load config from configmap error: %v", err)
 			return
 		}
 		setting, err := config.GenSettingAttrWithMountPod(c, api.client, rawPod)
+		globalConfigMu.Unlock()
 		if err != nil {
 			c.String(500, "generate pod attribute error: %v", err)
 			return

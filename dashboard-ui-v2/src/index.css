@@ -139,13 +139,6 @@ body {
   margin-bottom: 12px;
 }
 
-.pod-diff-modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .pod-diff-modal-body {
   max-height: 65vh;
   overflow: auto;

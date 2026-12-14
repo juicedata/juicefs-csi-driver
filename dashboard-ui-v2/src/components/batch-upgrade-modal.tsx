@@ -56,11 +56,15 @@ const BatchUpgradeModalBody: React.FC<{
     'mountPod',
   )
   const [sidecarNamespace, setSidecarNamespace] = useState('')
+  const [debouncedSidecarNamespace] = useDebounceValue(sidecarNamespace, 300)
   const [selectedNode, setSelectedNode] = useState('')
+  const [debouncedNode] = useDebounceValue(selectedNode, 300)
   const { data: nodes, isValidating: nodesLoading } = useNodes()
   const [allNodes, setAllNodes] = useState<string[]>([])
   const { data: sidecarTargets, isLoading: sidecarTargetsLoading } =
-    useSidecarUpgradeTargets(sidecarNamespace)
+    useSidecarUpgradeTargets(
+      targetKind === 'sidecar' ? debouncedSidecarNamespace : '',
+    )
 
   const [worker, setWorker] = useState(1)
   const [ignoreError, setIgnoreError] = useState(false)
@@ -94,8 +98,9 @@ const BatchUpgradeModalBody: React.FC<{
       jobName: targetKind === 'sidecar' ? undefined : newJobName.trim(),
       targetKind,
       upgradeMethod: targetKind === 'sidecar' ? 'binary' : 'recreate',
-      namespace: targetKind === 'sidecar' ? sidecarNamespace.trim() : undefined,
-      nodeName: targetKind === 'sidecar' ? '' : selectedNode,
+      namespace:
+        targetKind === 'sidecar' ? debouncedSidecarNamespace.trim() : undefined,
+      nodeName: targetKind === 'sidecar' ? '' : debouncedNode,
       uniqueId: targetKind === 'sidecar' ? '' : uniqueId,
       worker,
       ignoreError,
@@ -133,11 +138,14 @@ const BatchUpgradeModalBody: React.FC<{
   }, [nodes])
 
   const pvcResolved = selectedPVCName.trim() === '' || uniqueId !== ''
+  const nodeSettled = selectedNode === debouncedNode
+  const sidecarNsSettled = sidecarNamespace === debouncedSidecarNamespace
   const canStart =
     targetKind === 'sidecar'
-      ? sidecarNamespace.trim() !== '' &&
+      ? sidecarNsSettled &&
+        debouncedSidecarNamespace.trim() !== '' &&
         ((sidecarTargets?.total || 0) > 0 || force)
-      : pvcResolved && (diffPods.length > 0 || force)
+      : pvcResolved && nodeSettled && (diffPods.length > 0 || force)
 
   return (
     <Modal
@@ -279,10 +287,10 @@ const BatchUpgradeModalBody: React.FC<{
 
       {targetKind === 'mountPod' ? (
         <PodToUpgradeTable
-          nodeName={selectedNode}
+          nodeName={debouncedNode}
           uniqueId={uniqueId}
           setDiffPods={setDiffPods}
-          enabled={true}
+          enabled={pvcResolved}
         />
       ) : (
         <div style={{ marginTop: 16 }}>

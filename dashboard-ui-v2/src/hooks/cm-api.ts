@@ -3,6 +3,7 @@ import { ConfigMap } from 'kubernetes-types/core/v1'
 import useSWR from 'swr'
 
 import {
+  MountPodDiffResponse,
   OriginMountPodPatch,
   OriginPVCSelector,
   PodDiffConfig,
@@ -142,7 +143,25 @@ export function useConfigDiff(
     pods: PodDiffConfig[]
   }>(
     enabled
-      ? `/api/v1/config/diff?nodeName=${node}&uniqueIds=${uniqueId}&pageSize=${size}&current=${currentPage}`
+      ? `/api/v1/config/diff?nodeName=${encodeURIComponent(node)}&uniqueIds=${encodeURIComponent(uniqueId)}&pageSize=${size}&current=${currentPage}`
       : null,
+  )
+}
+
+export function useMountPodDiff(
+  namespace?: string,
+  name?: string,
+  enabled: boolean = true,
+) {
+  return useSWR<MountPodDiffResponse>(
+    enabled && namespace && name
+      ? `/api/v1/pod/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/diff`
+      : null,
+    {
+      revalidateOnFocus: false,
+      revalidateOnMount: true,
+      revalidateIfStale: true,
+      dedupingInterval: 0,
+    },
   )
 }

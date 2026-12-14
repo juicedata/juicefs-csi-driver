@@ -37,38 +37,45 @@ const PodToUpgradeTable: React.FC<{
   enabled?: boolean
 }> = (props) => {
   const { nodeName, uniqueId, setDiffPods, enabled = true } = props
-  const [pagination, setPagination] = useState<TablePaginationConfig>({
+  const filterKey = `${nodeName || ''}\0${uniqueId || ''}`
+  const [pageState, setPageState] = useState<{
+    filterKey: string
+    current: number
+    pageSize: number
+  }>({
+    filterKey,
     current: 1,
     pageSize: 10,
-    total: 0,
   })
-  const [activeDiff, setActiveDiff] = useState<PodDiffConfig | null>(null)
+  const [activePod, setActivePod] = useState<{
+    namespace: string
+    name: string
+  } | null>(null)
 
-  useEffect(() => {
-    setPagination((prev) => ({ ...prev, current: 1 }))
-  }, [nodeName, uniqueId])
+  const currentPage = pageState.filterKey === filterKey ? pageState.current : 1
+  const pageSize = pageState.pageSize
 
   const { data: diffPods, isValidating: diffLoading } = useConfigDiff(
     nodeName || '',
     uniqueId || '',
-    pagination.pageSize,
-    pagination.current,
+    pageSize,
+    currentPage,
     enabled,
   )
 
   const handleTableChange: TableProps<PodDiffConfig>['onChange'] = (
-    nextPagination,
+    nextPagination: TablePaginationConfig,
   ) => {
-    setPagination(nextPagination)
+    setPageState({
+      filterKey,
+      current: nextPagination.current || 1,
+      pageSize: nextPagination.pageSize || pageSize,
+    })
   }
 
   useEffect(() => {
-    setPagination((prev) => ({ ...prev, total: diffPods?.total || 0 }))
-  }, [diffPods?.total])
-
-  useEffect(() => {
-    setDiffPods(diffPods?.pods || [])
-  }, [diffPods, setDiffPods])
+    setDiffPods(enabled ? diffPods?.pods || [] : [])
+  }, [enabled, diffPods, setDiffPods])
 
   const upgradeColumn: ProColumns<PodDiffConfig>[] = [
     {
@@ -92,37 +99,52 @@ const PodToUpgradeTable: React.FC<{
       title: <FormattedMessage id="diff" />,
       key: 'diff',
       width: 100,
-      render: (_, podDiff) => (
-        <Tooltip title={<FormattedMessage id="clickToViewDetail" />}>
-          <Button
-            icon={<DiffIcon />}
-            onClick={() => setActiveDiff(podDiff)}
-          />
-        </Tooltip>
-      ),
+      render: (_, podDiff) => {
+        const ns = podDiff.pod.metadata?.namespace || ''
+        const name = podDiff.pod.metadata?.name || ''
+        return (
+          <Tooltip title={<FormattedMessage id="clickToViewDetail" />}>
+            <Button
+              icon={<DiffIcon />}
+              disabled={!ns || !name}
+              onClick={() => setActivePod({ namespace: ns, name })}
+            />
+          </Tooltip>
+        )
+      },
     },
   ]
+
+  const total = enabled ? diffPods?.total || 0 : 0
 
   return (
     <>
       <ProTable<PodDiffConfig>
         className="diff-pods-table"
         columns={upgradeColumn}
-        dataSource={diffPods?.pods}
-        loading={diffLoading}
+        dataSource={enabled ? diffPods?.pods : []}
+        loading={enabled && diffLoading}
         onChange={handleTableChange}
         search={false}
         cardProps={{ bodyStyle: { padding: 0 } }}
-        pagination={diffPods?.total ? pagination : false}
+        pagination={
+          total
+            ? {
+                current: currentPage,
+                pageSize,
+                total,
+              }
+            : false
+        }
         options={false}
         rowKey={(row) => row.pod.metadata!.uid!}
       />
       <PodDiffModal
-        open={activeDiff !== null}
-        onClose={() => setActiveDiff(null)}
-        title={activeDiff?.pod.metadata?.name}
-        oldSetting={activeDiff?.oldSetting}
-        newSetting={activeDiff?.newSetting}
+        open={activePod !== null}
+        onClose={() => setActivePod(null)}
+        title={activePod?.name}
+        podNamespace={activePod?.namespace}
+        podName={activePod?.name}
       />
     </>
   )

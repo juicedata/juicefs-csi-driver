@@ -29,12 +29,7 @@ import { Link } from 'react-router-dom'
 import PodDiffModal from '@/components/pod-diff-modal.tsx'
 import { useUpgradeJobDiff } from '@/hooks/job-api.ts'
 import { DiffIcon } from '@/icons'
-import {
-  PodDiffConfig,
-  Setting,
-  SidecarUpgradeDiff,
-  UpgradeJobWithDiff,
-} from '@/types/k8s.ts'
+import { PodDiffConfig, UpgradeJobWithDiff } from '@/types/k8s.ts'
 import { getUpgradeStatusBadge } from '@/utils'
 import { getUpgradeStatusKey } from '@/utils/upgrade'
 
@@ -44,10 +39,6 @@ interface UpgradeType {
   name: string
   namespace?: string
   status: string
-  diff: {
-    oldSetting?: Setting
-    newSetting?: Setting
-  }
 }
 
 const PodUpgradeTable: React.FC<{
@@ -64,24 +55,27 @@ const PodUpgradeTable: React.FC<{
     total: 0,
   })
   const [upgradeType, setUpgradeType] = useState<string>('mountPod')
-  const [activeDiff, setActiveDiff] = useState<{
+  const [activeTarget, setActiveTarget] = useState<{
+    statusKey: string
     title: string
-    oldSetting?: Setting
-    newSetting?: Setting
-    sidecarDiff?: SidecarUpgradeDiff
-    isSidecar?: boolean
+    podNamespace?: string
+    podName?: string
+    isSidecar: boolean
   } | null>(null)
 
-  const { data: sidecarDiffs } = useUpgradeJobDiff(
-    upgradeJob?.job?.metadata?.name || '',
-    upgradeType === 'sidecar',
-  )
+  const { data: sidecarDiffs, isLoading: sidecarDiffsLoading } =
+    useUpgradeJobDiff(
+      upgradeJob?.job?.metadata?.name || '',
+      upgradeType === 'sidecar',
+    )
 
   useEffect(() => {
     const newMap = new Map<string, PodDiffConfig>()
     upgradeJob?.diffs?.forEach((poddiff) => {
       const podName = poddiff.pod?.metadata?.name || ''
-      newMap.set(podName, poddiff)
+      if (podName) {
+        newMap.set(podName, poddiff)
+      }
     })
     setPodMap(newMap)
     const pods = upgradeJob?.config.batches.map((mp): UpgradeType[] => {
@@ -92,10 +86,6 @@ const PodUpgradeTable: React.FC<{
           name: podUpgrade.name,
           namespace: podUpgrade.namespace,
           status: diffStatus.get(getUpgradeStatusKey(podUpgrade)) || '',
-          diff: {
-            oldSetting: newMap?.get(podUpgrade.name)?.oldSetting,
-            newSetting: newMap?.get(podUpgrade.name)?.newSetting,
-          },
         }
       })
     })
@@ -184,19 +174,18 @@ const PodUpgradeTable: React.FC<{
       key: 'diff',
       width: 100,
       render: (_, podDiff) => {
-        const disabled = diffStatus.get(podDiff.statusKey) === 'success'
+        const isSuccess = diffStatus.get(podDiff.statusKey) === 'success'
         if (upgradeType === 'sidecar') {
-          const diff = sidecarDiffs?.diffs?.[podDiff.statusKey]
-          return disabled ? (
+          return isSuccess ? (
             <Button disabled={true} icon={<DiffIcon />} />
           ) : (
             <Tooltip title={<FormattedMessage id="clickToViewDetail" />}>
               <Button
                 icon={<DiffIcon />}
                 onClick={() =>
-                  setActiveDiff({
+                  setActiveTarget({
+                    statusKey: podDiff.statusKey,
                     title: podDiff.statusKey,
-                    sidecarDiff: diff,
                     isSidecar: true,
                   })
                 }
@@ -204,6 +193,8 @@ const PodUpgradeTable: React.FC<{
             </Tooltip>
           )
         }
+        const podNs = podMap?.get(podDiff.name)?.pod.metadata?.namespace || ''
+        const disabled = isSuccess || !podNs
         return disabled ? (
           <Button disabled={true} icon={<DiffIcon />} />
         ) : (
@@ -211,10 +202,12 @@ const PodUpgradeTable: React.FC<{
             <Button
               icon={<DiffIcon />}
               onClick={() =>
-                setActiveDiff({
+                setActiveTarget({
+                  statusKey: podDiff.statusKey,
                   title: podDiff.name,
-                  oldSetting: podDiff.diff.oldSetting,
-                  newSetting: podDiff.diff.newSetting,
+                  podNamespace: podNs,
+                  podName: podDiff.name,
+                  isSidecar: false,
                 })
               }
             />
@@ -236,13 +229,18 @@ const PodUpgradeTable: React.FC<{
         rowKey={(row) => row.key}
       />
       <PodDiffModal
-        open={activeDiff !== null}
-        onClose={() => setActiveDiff(null)}
-        title={activeDiff?.title}
-        oldSetting={activeDiff?.oldSetting}
-        newSetting={activeDiff?.newSetting}
-        sidecarDiff={activeDiff?.sidecarDiff}
-        isSidecar={activeDiff?.isSidecar}
+        open={activeTarget !== null}
+        onClose={() => setActiveTarget(null)}
+        title={activeTarget?.title}
+        podNamespace={activeTarget?.podNamespace}
+        podName={activeTarget?.podName}
+        sidecarDiff={
+          activeTarget?.isSidecar
+            ? sidecarDiffs?.diffs?.[activeTarget.statusKey]
+            : undefined
+        }
+        sidecarLoading={sidecarDiffsLoading}
+        isSidecar={activeTarget?.isSidecar}
       />
     </ProCard>
   )

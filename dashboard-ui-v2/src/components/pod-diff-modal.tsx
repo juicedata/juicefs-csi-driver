@@ -14,67 +14,20 @@
  * limitations under the License.
  */
 
-import React, { useMemo, useState } from 'react'
-import { Alert, Modal, Space, Switch, Typography } from 'antd'
+import React, { useMemo } from 'react'
+import { Alert, Modal, Space, Spin, Typography } from 'antd'
 import ReactDiffViewerModule from 'react-diff-viewer'
 import { FormattedMessage, useIntl } from 'react-intl'
 import YAML from 'yaml'
 
-import { Setting, SidecarUpgradeDiff } from '@/types/k8s.ts'
+import { useMountPodDiff } from '@/hooks/cm-api.ts'
+import { SidecarUpgradeDiff } from '@/types/k8s.ts'
 
 const { Text } = Typography
 
 const ReactDiffViewer = (
   ReactDiffViewerModule as unknown as { default: typeof ReactDiffViewerModule }
 ).default
-
-function isMeaningful(val: unknown): boolean {
-  if (val === undefined || val === null || val === '') return false
-  if (Array.isArray(val)) return val.length > 0
-  if (typeof val === 'object') return Object.keys(val as object).length > 0
-  return true
-}
-
-function extractCompactSetting(setting?: Setting): Record<string, unknown> {
-  if (!setting) return {}
-  const raw = setting as unknown as Record<string, unknown>
-  const attr = (raw.Attr ?? {}) as Record<string, unknown>
-  const out: Record<string, unknown> = {}
-
-  const pick = (key: string, val: unknown) => {
-    if (isMeaningful(val)) {
-      out[key] = val
-    }
-  }
-
-  pick('image', attr.Image)
-  pick('imagePullPolicy', attr.imagePullPolicy)
-  pick('resources', attr.Resources)
-  pick('mountOptions', raw.Options)
-  pick('env', attr.env)
-  pick('labels', attr.labels)
-  pick('annotations', attr.annotations)
-  pick('cacheDirs', isMeaningful(attr.cacheDirs) ? attr.cacheDirs : raw.CacheDirs)
-  if (attr.HostNetwork) out.hostNetwork = true
-  if (attr.HostPID) out.hostPID = true
-  pick('dnsPolicy', attr.DNSPolicy)
-  pick('dnsConfig', attr.DNSConfig)
-  pick('terminationGracePeriodSeconds', attr.terminationGracePeriodSeconds)
-  pick('livenessProbe', attr.livenessProbe)
-  pick('readinessProbe', attr.readinessProbe)
-  pick('startupProbe', attr.startupProbe)
-  pick('lifecycle', attr.lifecycle)
-  pick('volumes', attr.volumes)
-  pick('volumeMounts', attr.volumeMounts)
-  pick('volumeDevices', attr.volumeDevices)
-  pick('initContainers', attr.initContainers)
-  pick('deletedDelay', raw.deleted_delay)
-  if (raw.clean_cache) out.cleanCache = true
-  pick('envs', raw.envs_map)
-  pick('configs', raw.configs_map)
-
-  return out
-}
 
 function toYaml(value: unknown): string {
   if (
@@ -93,9 +46,10 @@ export type PodDiffModalProps = {
   open: boolean
   onClose: () => void
   title?: string
-  oldSetting?: Setting
-  newSetting?: Setting
+  podNamespace?: string
+  podName?: string
   sidecarDiff?: SidecarUpgradeDiff
+  sidecarLoading?: boolean
   isSidecar?: boolean
 }
 
@@ -103,13 +57,23 @@ const PodDiffModal: React.FC<PodDiffModalProps> = ({
   open,
   onClose,
   title,
-  oldSetting,
-  newSetting,
+  podNamespace,
+  podName,
   sidecarDiff,
+  sidecarLoading,
   isSidecar,
 }) => {
   const intl = useIntl()
-  const [showFull, setShowFull] = useState(false)
+  const {
+    data: mountPodDiff,
+    error: mountPodDiffError,
+    isLoading: mountPodDiffLoading,
+    isValidating: mountPodDiffValidating,
+  } = useMountPodDiff(podNamespace, podName, open && !isSidecar)
+
+  const loading = isSidecar
+    ? Boolean(sidecarLoading && !sidecarDiff)
+    : mountPodDiffLoading || mountPodDiffValidating
 
   const diffData = useMemo(() => {
     if (isSidecar) {
@@ -125,33 +89,17 @@ const PodDiffModal: React.FC<PodDiffModalProps> = ({
         oldValue: oldYaml,
         newValue: newYaml,
         hasVisibleDiff: oldYaml !== newYaml,
-        onlyInternalDiff: false,
       }
     }
 
-    const oldCompact = toYaml(extractCompactSetting(oldSetting))
-    const newCompact = toYaml(extractCompactSetting(newSetting))
-    const oldFull = toYaml(oldSetting)
-    const newFull = toYaml(newSetting)
-
-    const compactHasDiff = oldCompact !== newCompact
-    const fullHasDiff = oldFull !== newFull
-
-    if (showFull || (!compactHasDiff && fullHasDiff)) {
-      return {
-        oldValue: oldFull,
-        newValue: newFull,
-        hasVisibleDiff: fullHasDiff,
-        onlyInternalDiff: !compactHasDiff && fullHasDiff,
-      }
-    }
+    const oldYaml = toYaml(mountPodDiff?.current)
+    const newYaml = toYaml(mountPodDiff?.target)
     return {
-      oldValue: oldCompact,
-      newValue: newCompact,
-      hasVisibleDiff: compactHasDiff,
-      onlyInternalDiff: false,
+      oldValue: oldYaml,
+      newValue: newYaml,
+      hasVisibleDiff: oldYaml !== newYaml,
     }
-  }, [isSidecar, sidecarDiff, oldSetting, newSetting, showFull])
+  }, [isSidecar, sidecarDiff, mountPodDiff])
 
   return (
     <Modal
@@ -161,49 +109,52 @@ const PodDiffModal: React.FC<PodDiffModalProps> = ({
       width="min(980px, 92vw)"
       className="pod-diff-modal"
       title={
-        <div className="pod-diff-modal-header">
-          <Space size={8} wrap>
-            <FormattedMessage id="diff" />
-            {title && (
-              <Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
-                {title}
-              </Text>
-            )}
-          </Space>
-          {!isSidecar && (
-            <Space size={6} style={{ marginRight: 28 }}>
-              <Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
-                <FormattedMessage id="showFullDiffSetting" />
-              </Text>
-              <Switch
-                size="small"
-                checked={showFull || diffData.onlyInternalDiff}
-                disabled={diffData.onlyInternalDiff}
-                onChange={setShowFull}
-              />
-            </Space>
+        <Space size={8} wrap>
+          <FormattedMessage id="diff" />
+          {title && (
+            <Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
+              {title}
+            </Text>
           )}
-        </div>
+        </Space>
       }
     >
-      {!diffData.hasVisibleDiff && (
+      {loading ? (
+        <div style={{ textAlign: 'center', padding: '48px 0' }}>
+          <Spin />
+        </div>
+      ) : !isSidecar && mountPodDiffError ? (
         <Alert
-          type="info"
+          type="error"
           showIcon
-          style={{ marginBottom: 12 }}
-          message={<FormattedMessage id="diffNoVisibleChanges" />}
+          message={
+            mountPodDiffError instanceof Error
+              ? mountPodDiffError.message
+              : String(mountPodDiffError)
+          }
         />
+      ) : (
+        <>
+          {!diffData.hasVisibleDiff && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={<FormattedMessage id="diffNoVisibleChanges" />}
+            />
+          )}
+          <div className="pod-diff-modal-body">
+            <ReactDiffViewer
+              oldValue={diffData.oldValue}
+              newValue={diffData.newValue}
+              splitView={true}
+              showDiffOnly={diffData.hasVisibleDiff}
+              leftTitle={intl.formatMessage({ id: 'diffCurrentConfig' })}
+              rightTitle={intl.formatMessage({ id: 'diffTargetConfig' })}
+            />
+          </div>
+        </>
       )}
-      <div className="pod-diff-modal-body">
-        <ReactDiffViewer
-          oldValue={diffData.oldValue}
-          newValue={diffData.newValue}
-          splitView={true}
-          showDiffOnly={diffData.hasVisibleDiff}
-          leftTitle={intl.formatMessage({ id: 'diffCurrentConfig' })}
-          rightTitle={intl.formatMessage({ id: 'diffTargetConfig' })}
-        />
-      </div>
     </Modal>
   )
 }

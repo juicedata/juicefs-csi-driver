@@ -574,7 +574,6 @@ export default {
   extraYamlFieldsHint: '以上高级字段已完整保留，请切换到 Yaml 标签页查看或编辑。',
   expandAllWarnings: '展开全部',
   collapseWarnings: '收起',
-  showFullDiffSetting: '完整配置',
   diffCurrentConfig: '当前配置',
   diffTargetConfig: '目标配置',
   diffNoVisibleChanges: '未检测到可见配置字段变化，可能是由于 CSI 版本升级或内部配置哈希变化触发了重建。',

@@ -125,8 +125,6 @@ export type MountPodUpgrade = {
 
 export type PodDiffConfig = {
   pod: Pod
-  oldSetting: Setting
-  newSetting: Setting
 }
 
 export type OriginConfig = {
@@ -196,6 +194,12 @@ export type UpgradeJob = {
 export type UpgradeJobWithDiff = UpgradeJob & {
   total: number
   diffs: PodDiffConfig[]
+}
+
+export type MountPodDiffResponse = {
+  needUpgrade: boolean
+  current?: Record<string, unknown>
+  target?: Record<string, unknown>
 }
 
 export type Setting = {
