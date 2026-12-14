@@ -55,6 +55,14 @@ const PodToUpgradeTable: React.FC<{
   const currentPage = pageState.filterKey === filterKey ? pageState.current : 1
   const pageSize = pageState.pageSize
 
+  useEffect(() => {
+    setPageState((prev) =>
+      prev.filterKey === filterKey
+        ? prev
+        : { filterKey, current: 1, pageSize: prev.pageSize },
+    )
+  }, [filterKey])
+
   const { data: diffPods, isValidating: diffLoading } = useConfigDiff(
     nodeName || '',
     uniqueId || '',

@@ -100,7 +100,37 @@ func alignResourceList(actual, desired corev1.ResourceList) corev1.ResourceList 
 	return out
 }
 
+// withDefaultResourceRequests mirrors Kubernetes apiserver defaulting:
+// any resource present in Limits without an explicit Requests entry defaults
+// its request to the limit.
+func withDefaultResourceRequests(r corev1.ResourceRequirements) corev1.ResourceRequirements {
+	if len(r.Limits) == 0 {
+		return r
+	}
+	var req corev1.ResourceList
+	for k, lim := range r.Limits {
+		if _, ok := r.Requests[k]; !ok {
+			if req == nil {
+				req = make(corev1.ResourceList)
+				for rk, rv := range r.Requests {
+					req[rk] = rv.DeepCopy()
+				}
+			}
+			req[k] = lim.DeepCopy()
+		}
+	}
+	if req == nil {
+		return r
+	}
+	return corev1.ResourceRequirements{
+		Requests: req,
+		Limits:   r.Limits,
+	}
+}
+
 func alignResources(actual, desired corev1.ResourceRequirements) corev1.ResourceRequirements {
+	actual = withDefaultResourceRequests(actual)
+	desired = withDefaultResourceRequests(desired)
 	return corev1.ResourceRequirements{
 		Requests: alignResourceList(actual.Requests, desired.Requests),
 		Limits:   alignResourceList(actual.Limits, desired.Limits),
@@ -244,7 +274,7 @@ func isMountSecretRef(secretRefName, expectedSecretName, uniqueId string) bool {
 	if uniqueId != "" && secretRefName == fmt.Sprintf("juicefs-%s-secret", uniqueId) {
 		return true
 	}
-	return getUniqueIdFromSecretName(secretRefName) != ""
+	return false
 }
 
 func isDefaultUmountLifecycle(lc *corev1.Lifecycle) bool {
@@ -453,24 +483,23 @@ func isInternalMountLabel(k string) bool {
 		k == common.PodUpgradeUUIDLabelKey
 }
 
-var runtimeAnnotationPrefixes = []string{
+var runtimeInjectedAnnotationPrefixes = []string{
 	"cni.projectcalico.org/",
-	"k8s.v1.cni.cncf.io/",
-	"kubernetes.io/",
-	"kubectl.kubernetes.io/",
-	"seccomp.security.alpha.kubernetes.io/",
-	"container.apparmor.security.beta.kubernetes.io/",
-	"eks.amazonaws.com/",
-	"cloud.google.com/",
-	"vpc.amazonaws.com/",
 	"cilium.io/",
 	"flannel.alpha.coreos.com/",
+	"kubernetes.io/config.",
 }
 
-// isInternalRuntimeAnnotation strips CSI identity annotations and K8s/CNI
-// runtime annotations while preserving user annotations as well as
-// juicefs-delete-delay and juicefs-clean-cache.
-func isInternalRuntimeAnnotation(k string) bool {
+var runtimeInjectedAnnotationKeys = map[string]struct{}{
+	"k8s.v1.cni.cncf.io/network-status":       {},
+	"k8s.v1.cni.cncf.io/networks-status":      {},
+	"eks.amazonaws.com/compute-type":          {},
+	"vpc.amazonaws.com/pod-eni":               {},
+	"kubernetes.io/psp":                       {},
+	"kubectl.kubernetes.io/default-container": {},
+}
+
+func isInternalCSIAnnotation(k string) bool {
 	switch k {
 	case common.JuiceFSUUID,
 		common.UniqueId,
@@ -478,7 +507,14 @@ func isInternalRuntimeAnnotation(k string) bool {
 		common.JfsUpgradeProcess:
 		return true
 	}
-	for _, prefix := range runtimeAnnotationPrefixes {
+	return false
+}
+
+func isRuntimeInjectedAnnotation(k string) bool {
+	if _, ok := runtimeInjectedAnnotationKeys[k]; ok {
+		return true
+	}
+	for _, prefix := range runtimeInjectedAnnotationPrefixes {
 		if strings.HasPrefix(k, prefix) {
 			return true
 		}
@@ -630,9 +666,15 @@ func normalizePodForDiff(pod, refPod *corev1.Pod, secretName, uniqueId string) *
 
 	annotations := make(map[string]string)
 	for k, v := range pod.Annotations {
-		if !isInternalRuntimeAnnotation(k) && k != util.GetReferenceKey(v) {
-			annotations[k] = v
+		if isInternalCSIAnnotation(k) || k == util.GetReferenceKey(v) {
+			continue
 		}
+		if refPod != nil && isRuntimeInjectedAnnotation(k) {
+			if _, configured := refPod.Annotations[k]; !configured {
+				continue
+			}
+		}
+		annotations[k] = v
 	}
 	if len(annotations) == 0 {
 		annotations = nil
@@ -665,7 +707,7 @@ func extractDiffSecretData(secret *corev1.Secret) map[string]string {
 	if secret == nil {
 		return nil
 	}
-	out := make(map[string]string, len(secret.Data)+len(secret.StringData))
+	out := make(map[string]string)
 	for k, v := range secret.Data {
 		if isInternalMountSecretKey(k) {
 			continue
