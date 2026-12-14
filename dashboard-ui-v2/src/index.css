@@ -104,6 +104,31 @@ body {
   margin: auto;
 }
 
+.config-update-modal {
+  top: min(64px, 6vh);
+  height: auto;
+  margin: 0 auto;
+}
+
+.config-update-modal .ant-modal-content {
+  width: 100%;
+  height: auto;
+}
+
+.config-update-modal .ant-modal-body {
+  height: auto;
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+}
+
+.config-update-diff-body {
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  margin-bottom: 12px;
+}
+
 .patch-form-string-item {
   width: 80%;
 }
