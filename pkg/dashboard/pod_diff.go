@@ -30,90 +30,41 @@ import (
 
 // MountPodDiffResponse is returned by GET /api/v1/pod/:namespace/:name/diff.
 type MountPodDiffResponse struct {
-	NeedUpgrade bool              `json:"needUpgrade"`
-	Current     *MountPodDiffView `json:"current"`
-	Target      *MountPodDiffView `json:"target"`
+	NeedUpgrade bool                `json:"needUpgrade"`
+	Current     *NormalizedMountPod `json:"current"`
+	Target      *NormalizedMountPod `json:"target"`
 }
 
-// MountPodDiffResources preserves deterministic field ordering (requests before limits).
-type MountPodDiffResources struct {
-	Requests map[string]string `json:"requests,omitempty"`
-	Limits   map[string]string `json:"limits,omitempty"`
+// NormalizedMountPod wraps the real corev1.PodSpec with runtime/K8s-default
+// noise stripped so any future Pod/Container field added to MountPodPatch or
+// PodBuilder automatically participates in diffing without maintaining a manual
+// allowlist.
+type NormalizedMountPod struct {
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Spec        corev1.PodSpec    `json:"spec"`
+	Secret      *SecretDiffView   `json:"secret,omitempty"`
 }
 
-// MountPodDiffCacheDir represents a cache volume projected from a mount pod spec.
-type MountPodDiffCacheDir struct {
-	Type             string                              `json:"type"`
-	Path             string                              `json:"path,omitempty"`
-	Name             string                              `json:"name,omitempty"`
-	MountPath        string                              `json:"mountPath,omitempty"`
-	Medium           corev1.StorageMedium                `json:"medium,omitempty"`
-	SizeLimit        string                              `json:"sizeLimit,omitempty"`
-	StorageClassName *string                             `json:"storageClassName,omitempty"`
-	Storage          string                              `json:"storage,omitempty"`
-	AccessModes      []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
+// SecretDiffView surfaces changes stored only in the volume Secret (never
+// reflected in PodSpec directly) with all credential and secret env values masked.
+type SecretDiffView struct {
+	Envs          map[string]string `json:"envs,omitempty"`
+	Configs       map[string]string `json:"configs,omitempty"`
+	Token         string            `json:"token,omitempty"`
+	SecretKey     string            `json:"secretKey,omitempty"`
+	SecretKey2    string            `json:"secretKey2,omitempty"`
+	Passphrase    string            `json:"passphrase,omitempty"`
+	EncryptRsaKey string            `json:"encryptRsaKey,omitempty"`
+	MetaUrl       string            `json:"metaUrl,omitempty"`
 }
 
-// MountPodDiffView is a normalized, deterministic projection of a mount pod for
-// human-readable config diffing (current running pod vs forward-built target pod).
-type MountPodDiffView struct {
-	Image                         string                 `json:"image,omitempty"`
-	ImagePullPolicy               corev1.PullPolicy      `json:"imagePullPolicy,omitempty"`
-	Resources                     *MountPodDiffResources `json:"resources,omitempty"`
-	MountOptions                  []string               `json:"mountOptions,omitempty"`
-	Env                           []corev1.EnvVar        `json:"env,omitempty"`
-	Labels                        map[string]string      `json:"labels,omitempty"`
-	Annotations                   map[string]string      `json:"annotations,omitempty"`
-	DeleteDelay                   string                 `json:"deleteDelay,omitempty"`
-	CleanCache                    bool                   `json:"cleanCache,omitempty"`
-	CacheDirs                     []MountPodDiffCacheDir `json:"cacheDirs,omitempty"`
-	HostNetwork                   bool                   `json:"hostNetwork,omitempty"`
-	HostPID                       bool                   `json:"hostPID,omitempty"`
-	DNSPolicy                     corev1.DNSPolicy       `json:"dnsPolicy,omitempty"`
-	DNSConfig                     *corev1.PodDNSConfig   `json:"dnsConfig,omitempty"`
-	TerminationGracePeriodSeconds *int64                 `json:"terminationGracePeriodSeconds,omitempty"`
-	LivenessProbe                 *corev1.Probe          `json:"livenessProbe,omitempty"`
-	ReadinessProbe                *corev1.Probe          `json:"readinessProbe,omitempty"`
-	StartupProbe                  *corev1.Probe          `json:"startupProbe,omitempty"`
-	Lifecycle                     *corev1.Lifecycle      `json:"lifecycle,omitempty"`
-	Volumes                       []corev1.Volume        `json:"volumes,omitempty"`
-	VolumeMounts                  []corev1.VolumeMount   `json:"volumeMounts,omitempty"`
-	VolumeDevices                 []corev1.VolumeDevice  `json:"volumeDevices,omitempty"`
-	InitContainers                []corev1.Container     `json:"initContainers,omitempty"`
-	Envs                          map[string]string      `json:"envs,omitempty"`
-	Configs                       map[string]string      `json:"configs,omitempty"`
-	Token                         string                 `json:"token,omitempty"`
-	SecretKey                     string                 `json:"secretKey,omitempty"`
-	SecretKey2                    string                 `json:"secretKey2,omitempty"`
-	Passphrase                    string                 `json:"passphrase,omitempty"`
-	EncryptRsaKey                 string                 `json:"encryptRsaKey,omitempty"`
-	MetaUrl                       string                 `json:"metaUrl,omitempty"`
-}
-
-func findMountContainer(pod *corev1.Pod) *corev1.Container {
-	if pod == nil || len(pod.Spec.Containers) == 0 {
-		return nil
-	}
-	for i := range pod.Spec.Containers {
-		if pod.Spec.Containers[i].Name == common.MountContainerName {
-			return &pod.Spec.Containers[i]
-		}
-	}
-	return &pod.Spec.Containers[0]
-}
-
-// defaultPullPolicyForImage mirrors Kubernetes apiserver container defaulting:
-// PullAlways when image has tag ":latest" or no tag and no digest; otherwise PullIfNotPresent.
 func defaultPullPolicyForImage(image string) corev1.PullPolicy {
-	if image == "" {
+	if image == "" || strings.Contains(image, "@") {
 		return corev1.PullIfNotPresent
 	}
-	if strings.Contains(image, "@") {
-		return corev1.PullIfNotPresent
-	}
-	lastSlash := strings.LastIndexByte(image, '/')
 	namePart := image
-	if lastSlash >= 0 {
+	if lastSlash := strings.LastIndexByte(image, '/'); lastSlash >= 0 {
 		namePart = image[lastSlash+1:]
 	}
 	colon := strings.LastIndexByte(namePart, ':')
@@ -134,14 +85,16 @@ func effectivePullPolicy(image string, policy corev1.PullPolicy) corev1.PullPoli
 	return defaultPullPolicyForImage(image)
 }
 
-func alignQuantityString(actual, desired *resource.Quantity) string {
+func alignQuantityPtr(actual, desired *resource.Quantity) *resource.Quantity {
 	if actual == nil || actual.IsZero() {
-		return ""
+		return nil
 	}
 	if desired != nil && actual.Cmp(*desired) == 0 {
-		return desired.String()
+		cp := desired.DeepCopy()
+		return &cp
 	}
-	return actual.String()
+	cp := actual.DeepCopy()
+	return &cp
 }
 
 func alignResourceList(actual, desired corev1.ResourceList) corev1.ResourceList {
@@ -166,53 +119,19 @@ func alignResources(actual, desired corev1.ResourceRequirements) corev1.Resource
 	}
 }
 
-func toDiffResources(actual, alignWith corev1.ResourceRequirements) *MountPodDiffResources {
-	toMap := func(rl, ref corev1.ResourceList) map[string]string {
-		if len(rl) == 0 {
-			return nil
-		}
-		m := make(map[string]string, len(rl))
-		for k, v := range rl {
-			if rv, ok := ref[k]; ok && v.Cmp(rv) == 0 {
-				m[string(k)] = rv.String()
-			} else {
-				m[string(k)] = v.String()
-			}
-		}
-		return m
+// extractShellToken parses the first shell token at the start of rest, returning
+// the unescaped value and its raw byte length inside rest.
+func extractShellToken(rest string) (string, int) {
+	trimmed := strings.TrimLeft(rest, " \t")
+	lead := len(rest) - len(trimmed)
+	if trimmed == "" {
+		return "", 0
 	}
-	reqs := toMap(actual.Requests, alignWith.Requests)
-	lims := toMap(actual.Limits, alignWith.Limits)
-	if len(reqs) == 0 && len(lims) == 0 {
-		return nil
-	}
-	return &MountPodDiffResources{
-		Requests: reqs,
-		Limits:   lims,
-	}
-}
-
-func optionKey(opt string) string {
-	idx := strings.IndexByte(opt, '=')
-	if idx >= 0 {
-		return strings.TrimSpace(opt[:idx])
-	}
-	return strings.TrimSpace(opt)
-}
-
-// extractShellToken parses the first shell token at the start of rest, handling
-// ANSI-C quoting ($'...'), single quotes ('...'), double quotes ("..."), and
-// unquoted tokens (including util.QuoteForShell escaped parens).
-func extractShellToken(rest string) string {
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
-		return ""
-	}
-	if strings.HasPrefix(rest, "$'") {
+	if strings.HasPrefix(trimmed, "$'") {
 		var b strings.Builder
-		for i := 2; i < len(rest); i++ {
-			if rest[i] == '\\' && i+1 < len(rest) {
-				next := rest[i+1]
+		for i := 2; i < len(trimmed); i++ {
+			if trimmed[i] == '\\' && i+1 < len(trimmed) {
+				next := trimmed[i+1]
 				switch next {
 				case '\'', '\\', '(', ')':
 					b.WriteByte(next)
@@ -223,84 +142,95 @@ func extractShellToken(rest string) string {
 				i++
 				continue
 			}
-			if rest[i] == '\'' {
-				return b.String()
+			if trimmed[i] == '\'' {
+				return b.String(), lead + i + 1
 			}
-			b.WriteByte(rest[i])
+			b.WriteByte(trimmed[i])
 		}
-		return b.String()
+		return b.String(), len(rest)
 	}
-	if rest[0] == '\'' || rest[0] == '"' {
-		quote := rest[0]
-		if end := strings.IndexByte(rest[1:], quote); end >= 0 {
-			return rest[1 : 1+end]
+	if trimmed[0] == '\'' || trimmed[0] == '"' {
+		quote := trimmed[0]
+		if end := strings.IndexByte(trimmed[1:], quote); end >= 0 {
+			return trimmed[1 : 1+end], lead + end + 2
 		}
 	}
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		return ""
+	end := strings.IndexAny(trimmed, " \t\r\n")
+	rawTok := trimmed
+	if end >= 0 {
+		rawTok = trimmed[:end]
 	}
-	tok := fields[0]
-	tok = strings.ReplaceAll(tok, `\(`, `(`)
+	tok := strings.ReplaceAll(rawTok, `\(`, `(`)
 	tok = strings.ReplaceAll(tok, `\)`, `)`)
-	return tok
+	return tok, lead + len(rawTok)
 }
 
-// parseMountOptionsFromPod extracts the "-o <opts>" option list from the mount
-// container command.
-func parseMountOptionsFromPod(pod *corev1.Pod) ([]string, bool) {
-	c := findMountContainer(pod)
-	if c == nil || len(c.Command) == 0 {
-		return nil, false
+// normalizeMountCommand canonicalizes the "-o <opts>" option list inside a
+// mount container command in place (deduplicating and sorting options) so
+// option-order or quoting differences do not produce false diffs.
+func normalizeMountCommand(cmd []string) []string {
+	if len(cmd) == 0 {
+		return cmd
 	}
-	script := strings.Join(c.Command, " ")
-	lines := strings.Split(script, "\n")
-	var rawOpts string
+	// Mount command is normally ["sh", "-c", "<script>"].
+	scriptIdx := len(cmd) - 1
+	lines := strings.Split(cmd[scriptIdx], "\n")
+	changed := false
 	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
+		line := lines[i]
 		idx := strings.Index(line, " -o ")
 		if idx < 0 {
 			continue
 		}
-		tok := extractShellToken(line[idx+4:])
-		if tok != "" {
-			rawOpts = tok
-			break
-		}
-	}
-	if rawOpts == "" {
-		return nil, false
-	}
-
-	parts := strings.Split(rawOpts, ",")
-	seen := make(map[string]struct{}, len(parts))
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		opt := strings.TrimSpace(p)
-		if opt == "" {
+		tok, rawLen := extractShellToken(line[idx+4:])
+		if tok == "" {
 			continue
 		}
-		if _, dup := seen[opt]; dup {
-			continue
+		parts := strings.Split(tok, ",")
+		seen := make(map[string]struct{}, len(parts))
+		opts := make([]string, 0, len(parts))
+		for _, p := range parts {
+			opt := strings.TrimSpace(p)
+			if opt == "" {
+				continue
+			}
+			if _, dup := seen[opt]; dup {
+				continue
+			}
+			seen[opt] = struct{}{}
+			opts = append(opts, opt)
 		}
-		seen[opt] = struct{}{}
-		out = append(out, opt)
+		sort.Strings(opts)
+		lines[i] = line[:idx] + " -o " + strings.Join(opts, ",") + line[idx+4+rawLen:]
+		changed = true
+		break
 	}
-	return out, true
+	if !changed {
+		return cmd
+	}
+	newCmd := make([]string, len(cmd))
+	copy(newCmd, cmd)
+	newCmd[scriptIdx] = strings.Join(lines, "\n")
+	return newCmd
 }
 
-func isInternalMountVolume(name string) bool {
-	if config.IsInterVolume(name) {
-		return true
-	}
-	return name == config.JfsFuseFdPathName ||
+// isInternalPlumbingVolume matches CSI/K8s internal volumes that are not user
+// configuration. cachedir-* and hostpath-* are intentionally kept so cache and
+// hostPath changes diff directly in PodSpec.
+func isInternalPlumbingVolume(name string) bool {
+	if name == "rsa-key" ||
+		name == "init-config" ||
+		name == config.JfsFuseFdPathName ||
 		name == "updatedb" ||
+		name == "update-db" ||
 		name == "jfs-root-dir" ||
 		name == "jfs-check-mount" ||
 		strings.HasPrefix(name, "jfs-dir") ||
-		strings.HasPrefix(name, "cachedir-") ||
-		strings.HasPrefix(name, "hostpath-") ||
-		strings.HasPrefix(name, "kube-api-access-")
+		strings.HasPrefix(name, "config-") ||
+		strings.HasPrefix(name, "kube-api-access-") {
+		return true
+	}
+	return false
 }
 
 func isMountSecretRef(secretRefName, expectedSecretName, uniqueId string) bool {
@@ -365,7 +295,7 @@ func normalizeEnvVar(e corev1.EnvVar) corev1.EnvVar {
 	return cp
 }
 
-func normalizeVolume(v corev1.Volume) corev1.Volume {
+func normalizeVolume(v corev1.Volume, refVol *corev1.Volume) corev1.Volume {
 	cp := *v.DeepCopy()
 	if cp.Secret != nil && cp.Secret.DefaultMode != nil && *cp.Secret.DefaultMode == corev1.SecretVolumeSourceDefaultMode {
 		cp.Secret.DefaultMode = nil
@@ -382,42 +312,28 @@ func normalizeVolume(v corev1.Volume) corev1.Volume {
 	if cp.HostPath != nil && cp.HostPath.Type != nil && *cp.HostPath.Type == corev1.HostPathUnset {
 		cp.HostPath.Type = nil
 	}
-	return cp
-}
-
-func normalizeInitContainer(ic corev1.Container) corev1.Container {
-	cp := *ic.DeepCopy()
-	if cp.TerminationMessagePath == corev1.TerminationMessagePathDefault {
-		cp.TerminationMessagePath = ""
-	}
-	if cp.TerminationMessagePolicy == corev1.TerminationMessageReadFile {
-		cp.TerminationMessagePolicy = ""
-	}
-	if cp.ImagePullPolicy == defaultPullPolicyForImage(cp.Image) {
-		cp.ImagePullPolicy = ""
-	}
-	if len(cp.Resources.Requests) == 0 {
-		cp.Resources.Requests = nil
-	}
-	if len(cp.Resources.Limits) == 0 {
-		cp.Resources.Limits = nil
-	}
-	var mounts []corev1.VolumeMount
-	for _, vm := range cp.VolumeMounts {
-		if strings.HasPrefix(vm.Name, "kube-api-access-") {
-			continue
+	if cp.EmptyDir != nil {
+		var refLimit *resource.Quantity
+		if refVol != nil && refVol.EmptyDir != nil {
+			refLimit = refVol.EmptyDir.SizeLimit
 		}
-		mounts = append(mounts, vm)
+		cp.EmptyDir.SizeLimit = alignQuantityPtr(cp.EmptyDir.SizeLimit, refLimit)
 	}
-	sortVolumeMounts(mounts)
-	cp.VolumeMounts = mounts
-	for i := range cp.Env {
-		cp.Env[i] = normalizeEnvVar(cp.Env[i])
+	if cp.Ephemeral != nil && cp.Ephemeral.VolumeClaimTemplate != nil {
+		tpl := cp.Ephemeral.VolumeClaimTemplate
+		if tpl.Annotations != nil {
+			delete(tpl.Annotations, "volume.kubernetes.io/selected-node")
+			if len(tpl.Annotations) == 0 {
+				tpl.Annotations = nil
+			}
+		}
+		if refVol != nil && refVol.Ephemeral != nil && refVol.Ephemeral.VolumeClaimTemplate != nil {
+			tpl.Spec.Resources.Requests = alignResourceList(
+				tpl.Spec.Resources.Requests,
+				refVol.Ephemeral.VolumeClaimTemplate.Spec.Resources.Requests,
+			)
+		}
 	}
-	sort.Slice(cp.Env, func(i, j int) bool { return cp.Env[i].Name < cp.Env[j].Name })
-	cp.LivenessProbe = normalizeProbe(cp.LivenessProbe)
-	cp.ReadinessProbe = normalizeProbe(cp.ReadinessProbe)
-	cp.StartupProbe = normalizeProbe(cp.StartupProbe)
 	return cp
 }
 
@@ -431,6 +347,98 @@ func sortVolumeMounts(mounts []corev1.VolumeMount) {
 		}
 		return mounts[i].SubPath < mounts[j].SubPath
 	})
+}
+
+func normalizeContainer(c corev1.Container, ref *corev1.Container, isMount bool, secretName, uniqueId string) corev1.Container {
+	cp := *c.DeepCopy()
+	if cp.TerminationMessagePath == corev1.TerminationMessagePathDefault {
+		cp.TerminationMessagePath = ""
+	}
+	if cp.TerminationMessagePolicy == corev1.TerminationMessageReadFile {
+		cp.TerminationMessagePolicy = ""
+	}
+	cp.ImagePullPolicy = effectivePullPolicy(cp.Image, cp.ImagePullPolicy)
+
+	var refRes corev1.ResourceRequirements
+	if ref != nil {
+		refRes = ref.Resources
+	}
+	cp.Resources = alignResources(cp.Resources, refRes)
+
+	if len(cp.Ports) > 0 {
+		for i := range cp.Ports {
+			if cp.Ports[i].Protocol == corev1.ProtocolTCP {
+				cp.Ports[i].Protocol = ""
+			}
+		}
+		sort.Slice(cp.Ports, func(i, j int) bool {
+			if cp.Ports[i].Name != cp.Ports[j].Name {
+				return cp.Ports[i].Name < cp.Ports[j].Name
+			}
+			return cp.Ports[i].ContainerPort < cp.Ports[j].ContainerPort
+		})
+	} else {
+		cp.Ports = nil
+	}
+
+	if isMount {
+		cp.Command = normalizeMountCommand(cp.Command)
+	}
+
+	var env []corev1.EnvVar
+	for _, e := range cp.Env {
+		if isMount {
+			if _, internal := config.CSISetEnvMap[e.Name]; internal {
+				continue
+			}
+			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil &&
+				isMountSecretRef(e.ValueFrom.SecretKeyRef.Name, secretName, uniqueId) {
+				continue
+			}
+		}
+		env = append(env, normalizeEnvVar(e))
+	}
+	sort.Slice(env, func(i, j int) bool { return env[i].Name < env[j].Name })
+	cp.Env = env
+
+	var mounts []corev1.VolumeMount
+	for _, vm := range cp.VolumeMounts {
+		if isMount && isInternalPlumbingVolume(vm.Name) {
+			continue
+		}
+		if !isMount && strings.HasPrefix(vm.Name, "kube-api-access-") {
+			continue
+		}
+		if vm.MountPropagation != nil && *vm.MountPropagation == corev1.MountPropagationNone {
+			vm.MountPropagation = nil
+		}
+		mounts = append(mounts, vm)
+	}
+	sortVolumeMounts(mounts)
+	cp.VolumeMounts = mounts
+
+	var devices []corev1.VolumeDevice
+	for _, vd := range cp.VolumeDevices {
+		if isMount && isInternalPlumbingVolume(vd.Name) {
+			continue
+		}
+		devices = append(devices, vd)
+	}
+	sort.Slice(devices, func(i, j int) bool {
+		if devices[i].Name != devices[j].Name {
+			return devices[i].Name < devices[j].Name
+		}
+		return devices[i].DevicePath < devices[j].DevicePath
+	})
+	cp.VolumeDevices = devices
+
+	cp.LivenessProbe = normalizeProbe(cp.LivenessProbe)
+	cp.ReadinessProbe = normalizeProbe(cp.ReadinessProbe)
+	cp.StartupProbe = normalizeProbe(cp.StartupProbe)
+	if isMount && isDefaultUmountLifecycle(cp.Lifecycle) {
+		cp.Lifecycle = nil
+	}
+	return cp
 }
 
 func isInternalMountLabel(k string) bool {
@@ -454,12 +462,13 @@ var runtimeAnnotationPrefixes = []string{
 	"flannel.alpha.coreos.com/",
 }
 
-func isInternalMountAnnotation(k string) bool {
+// isInternalRuntimeAnnotation strips CSI identity/ref annotations and K8s/CNI
+// runtime annotations while preserving user annotations as well as
+// juicefs-delete-delay and juicefs-clean-cache.
+func isInternalRuntimeAnnotation(k string) bool {
 	switch k {
 	case common.JuiceFSUUID,
 		common.UniqueId,
-		common.DeleteDelayTimeKey,
-		common.CleanCache,
 		common.JuicefsMountShareMode,
 		common.JfsUpgradeProcess:
 		return true
@@ -476,243 +485,153 @@ func isInternalMountAnnotation(k string) bool {
 	return false
 }
 
-func extractCacheDirsFromPod(pod *corev1.Pod, refPod *corev1.Pod) []MountPodDiffCacheDir {
-	c := findMountContainer(pod)
-	if pod == nil || c == nil {
-		return nil
+func isEmptyPodSecurityContext(sc *corev1.PodSecurityContext) bool {
+	if sc == nil {
+		return true
 	}
-	mountPaths := make(map[string]string, len(c.VolumeMounts))
-	for _, vm := range c.VolumeMounts {
-		mountPaths[vm.Name] = vm.MountPath
-	}
-
-	// Collect reference quantities from refPod for formatting alignment (e.g. "1024Mi" vs "1Gi").
-	var refEmptySize *resource.Quantity
-	refEphemeralSizes := make(map[string]*resource.Quantity)
-	if refPod != nil {
-		for _, rv := range refPod.Spec.Volumes {
-			if rv.Name == "cachedir-empty-dir" && rv.EmptyDir != nil && rv.EmptyDir.SizeLimit != nil {
-				q := rv.EmptyDir.SizeLimit.DeepCopy()
-				refEmptySize = &q
-			}
-			if strings.HasPrefix(rv.Name, "cachedir-ephemeral-") && rv.Ephemeral != nil && rv.Ephemeral.VolumeClaimTemplate != nil {
-				if q, ok := rv.Ephemeral.VolumeClaimTemplate.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
-					cp := q.DeepCopy()
-					refEphemeralSizes[rv.Name] = &cp
-				}
-			}
-		}
-	}
-
-	var out []MountPodDiffCacheDir
-	for _, v := range pod.Spec.Volumes {
-		if !strings.HasPrefix(v.Name, "cachedir-") {
-			continue
-		}
-		mp := mountPaths[v.Name]
-		switch {
-		case v.HostPath != nil:
-			out = append(out, MountPodDiffCacheDir{
-				Type: string(config.MountPatchCacheDirTypeHostPath),
-				Path: v.HostPath.Path,
-			})
-		case v.PersistentVolumeClaim != nil:
-			out = append(out, MountPodDiffCacheDir{
-				Type:      string(config.MountPatchCacheDirTypePVC),
-				Name:      v.PersistentVolumeClaim.ClaimName,
-				MountPath: mp,
-			})
-		case v.EmptyDir != nil:
-			out = append(out, MountPodDiffCacheDir{
-				Type:      string(config.MountPatchCacheDirTypeEmptyDir),
-				Medium:    v.EmptyDir.Medium,
-				SizeLimit: alignQuantityString(v.EmptyDir.SizeLimit, refEmptySize),
-			})
-		case v.Ephemeral != nil && v.Ephemeral.VolumeClaimTemplate != nil:
-			spec := v.Ephemeral.VolumeClaimTemplate.Spec
-			var storageQ *resource.Quantity
-			if q, ok := spec.Resources.Requests[corev1.ResourceStorage]; ok {
-				cp := q.DeepCopy()
-				storageQ = &cp
-			}
-			out = append(out, MountPodDiffCacheDir{
-				Type:             string(config.MountPatchCacheDirTypeEphemeral),
-				StorageClassName: spec.StorageClassName,
-				Storage:          alignQuantityString(storageQ, refEphemeralSizes[v.Name]),
-				AccessModes:      spec.AccessModes,
-			})
-		case v.CSI != nil:
-			out = append(out, MountPodDiffCacheDir{
-				Type:      "InlineVolume",
-				MountPath: mp,
-			})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.Type != b.Type {
-			return a.Type < b.Type
-		}
-		if a.Path != b.Path {
-			return a.Path < b.Path
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		if a.Medium != b.Medium {
-			return a.Medium < b.Medium
-		}
-		if a.MountPath != b.MountPath {
-			return a.MountPath < b.MountPath
-		}
-		return a.SizeLimit < b.SizeLimit
-	})
-	return out
+	return sc.SELinuxOptions == nil &&
+		sc.WindowsOptions == nil &&
+		sc.RunAsUser == nil &&
+		sc.RunAsGroup == nil &&
+		sc.RunAsNonRoot == nil &&
+		len(sc.SupplementalGroups) == 0 &&
+		sc.SupplementalGroupsPolicy == nil &&
+		sc.FSGroup == nil &&
+		len(sc.Sysctls) == 0 &&
+		sc.FSGroupChangePolicy == nil &&
+		sc.SeccompProfile == nil &&
+		sc.AppArmorProfile == nil &&
+		sc.SELinuxChangePolicy == nil
 }
 
-func projectMountPodForDiff(pod, refPod *corev1.Pod, secretName, uniqueId string) *MountPodDiffView {
+func normalizePodForDiff(pod, refPod *corev1.Pod, secretName, uniqueId string) *NormalizedMountPod {
 	if pod == nil {
 		return nil
 	}
-	c := findMountContainer(pod)
-	if c == nil {
-		return nil
+	spec := *pod.Spec.DeepCopy()
+
+	// Strip K8s runtime / scheduler-assigned defaults.
+	spec.NodeName = ""
+	spec.Priority = nil
+	spec.DeprecatedServiceAccount = ""
+	if spec.SchedulerName == corev1.DefaultSchedulerName {
+		spec.SchedulerName = ""
 	}
-	var refRes corev1.ResourceRequirements
-	if rc := findMountContainer(refPod); rc != nil {
-		refRes = rc.Resources
+	if spec.EnableServiceLinks != nil && *spec.EnableServiceLinks {
+		spec.EnableServiceLinks = nil
+	}
+	if isEmptyPodSecurityContext(spec.SecurityContext) {
+		spec.SecurityContext = nil
+	}
+	if spec.DNSPolicy == "" {
+		spec.DNSPolicy = corev1.DNSClusterFirst
+	}
+	if spec.PreemptionPolicy == nil {
+		p := corev1.PreemptLowerPriority
+		spec.PreemptionPolicy = &p
 	}
 
-	view := &MountPodDiffView{
-		Image:           c.Image,
-		ImagePullPolicy: effectivePullPolicy(c.Image, c.ImagePullPolicy),
-		Resources:       toDiffResources(c.Resources, refRes),
-		HostNetwork:     pod.Spec.HostNetwork,
-		HostPID:         pod.Spec.HostPID,
-		DNSPolicy:       pod.Spec.DNSPolicy,
-		DNSConfig:       pod.Spec.DNSConfig.DeepCopy(),
-		LivenessProbe:   normalizeProbe(c.LivenessProbe),
-		ReadinessProbe:  normalizeProbe(c.ReadinessProbe),
-		StartupProbe:    normalizeProbe(c.StartupProbe),
-		CacheDirs:       extractCacheDirsFromPod(pod, refPod),
-	}
-	if view.DNSPolicy == "" {
-		view.DNSPolicy = corev1.DNSClusterFirst
-	}
-	if pod.Spec.TerminationGracePeriodSeconds != nil {
-		v := *pod.Spec.TerminationGracePeriodSeconds
-		view.TerminationGracePeriodSeconds = &v
-	}
-	if c.Lifecycle != nil && !isDefaultUmountLifecycle(c.Lifecycle) {
-		view.Lifecycle = c.Lifecycle.DeepCopy()
-	}
-
-	// Mount options parsed from command on BOTH runningPod and targetPod.
-	if opts, ok := parseMountOptionsFromPod(pod); ok {
-		filtered := make([]string, 0, len(opts))
-		for _, opt := range opts {
-			k := optionKey(opt)
-			if k == "foreground" || k == "no-update" || opt == "rsa-key=/root/.rsa/rsa-key.pem" {
-				continue
-			}
-			filtered = append(filtered, opt)
+	sort.Slice(spec.Tolerations, func(i, j int) bool {
+		a, b := spec.Tolerations[i], spec.Tolerations[j]
+		if a.Key != b.Key {
+			return a.Key < b.Key
 		}
-		sort.Strings(filtered)
-		if len(filtered) > 0 {
-			view.MountOptions = filtered
+		if a.Operator != b.Operator {
+			return a.Operator < b.Operator
+		}
+		if a.Value != b.Value {
+			return a.Value < b.Value
+		}
+		return a.Effect < b.Effect
+	})
+	if len(spec.Tolerations) == 0 {
+		spec.Tolerations = nil
+	}
+	sort.Slice(spec.ImagePullSecrets, func(i, j int) bool {
+		return spec.ImagePullSecrets[i].Name < spec.ImagePullSecrets[j].Name
+	})
+	if len(spec.ImagePullSecrets) == 0 {
+		spec.ImagePullSecrets = nil
+	}
+	sort.Slice(spec.HostAliases, func(i, j int) bool {
+		return spec.HostAliases[i].IP < spec.HostAliases[j].IP
+	})
+	if len(spec.HostAliases) == 0 {
+		spec.HostAliases = nil
+	}
+
+	refVols := make(map[string]*corev1.Volume)
+	refContainers := make(map[string]*corev1.Container)
+	refInitContainers := make(map[string]*corev1.Container)
+	if refPod != nil {
+		for i := range refPod.Spec.Volumes {
+			v := &refPod.Spec.Volumes[i]
+			refVols[v.Name] = v
+		}
+		for i := range refPod.Spec.Containers {
+			c := &refPod.Spec.Containers[i]
+			refContainers[c.Name] = c
+		}
+		for i := range refPod.Spec.InitContainers {
+			ic := &refPod.Spec.InitContainers[i]
+			refInitContainers[ic.Name] = ic
 		}
 	}
 
-	// Env (excluding CSI internals and mount-secret refs).
-	var env []corev1.EnvVar
-	for _, e := range c.Env {
-		if _, internal := config.CSISetEnvMap[e.Name]; internal {
+	// Normalize Volumes (keeping cachedir-*, hostpath-*, and user volumes).
+	var volumes []corev1.Volume
+	for _, v := range spec.Volumes {
+		if isInternalPlumbingVolume(v.Name) {
 			continue
 		}
-		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil &&
-			isMountSecretRef(e.ValueFrom.SecretKeyRef.Name, secretName, uniqueId) {
-			continue
-		}
-		env = append(env, normalizeEnvVar(e))
+		volumes = append(volumes, normalizeVolume(v, refVols[v.Name]))
 	}
-	sort.Slice(env, func(i, j int) bool { return env[i].Name < env[j].Name })
-	if len(env) > 0 {
-		view.Env = env
+	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Name < volumes[j].Name })
+	spec.Volumes = volumes
+
+	// Normalize Containers.
+	for i := range spec.Containers {
+		isMount := spec.Containers[i].Name == common.MountContainerName || len(spec.Containers) == 1
+		spec.Containers[i] = normalizeContainer(spec.Containers[i], refContainers[spec.Containers[i].Name], isMount, secretName, uniqueId)
 	}
 
-	// User labels.
+	// Normalize InitContainers.
+	if len(spec.InitContainers) > 0 {
+		for i := range spec.InitContainers {
+			spec.InitContainers[i] = normalizeContainer(spec.InitContainers[i], refInitContainers[spec.InitContainers[i].Name], false, secretName, uniqueId)
+		}
+		sort.Slice(spec.InitContainers, func(i, j int) bool {
+			return spec.InitContainers[i].Name < spec.InitContainers[j].Name
+		})
+	} else {
+		spec.InitContainers = nil
+	}
+
 	labels := make(map[string]string)
 	for k, v := range pod.Labels {
 		if !isInternalMountLabel(k) {
 			labels[k] = v
 		}
 	}
-	if len(labels) > 0 {
-		view.Labels = labels
+	if len(labels) == 0 {
+		labels = nil
 	}
 
-	// DeleteDelay, CleanCache, and user annotations.
-	if delay := pod.Annotations[common.DeleteDelayTimeKey]; delay != "" {
-		view.DeleteDelay = delay
-	}
-	if pod.Annotations[common.CleanCache] == "true" {
-		view.CleanCache = true
-	}
 	annotations := make(map[string]string)
 	for k, v := range pod.Annotations {
-		if !isInternalMountAnnotation(k) {
+		if !isInternalRuntimeAnnotation(k) {
 			annotations[k] = v
 		}
 	}
-	if len(annotations) > 0 {
-		view.Annotations = annotations
+	if len(annotations) == 0 {
+		annotations = nil
 	}
 
-	// User volumes, volumeMounts, volumeDevices.
-	var volumes []corev1.Volume
-	for _, v := range pod.Spec.Volumes {
-		if !isInternalMountVolume(v.Name) {
-			volumes = append(volumes, normalizeVolume(v))
-		}
+	return &NormalizedMountPod{
+		Labels:      labels,
+		Annotations: annotations,
+		Spec:        spec,
 	}
-	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Name < volumes[j].Name })
-	if len(volumes) > 0 {
-		view.Volumes = volumes
-	}
-
-	var volumeMounts []corev1.VolumeMount
-	for _, vm := range c.VolumeMounts {
-		if !isInternalMountVolume(vm.Name) {
-			volumeMounts = append(volumeMounts, *vm.DeepCopy())
-		}
-	}
-	sortVolumeMounts(volumeMounts)
-	if len(volumeMounts) > 0 {
-		view.VolumeMounts = volumeMounts
-	}
-
-	var volumeDevices []corev1.VolumeDevice
-	for _, vd := range c.VolumeDevices {
-		if !isInternalMountVolume(vd.Name) {
-			volumeDevices = append(volumeDevices, *vd.DeepCopy())
-		}
-	}
-	sort.Slice(volumeDevices, func(i, j int) bool { return volumeDevices[i].Name < volumeDevices[j].Name })
-	if len(volumeDevices) > 0 {
-		view.VolumeDevices = volumeDevices
-	}
-
-	// Init containers.
-	if len(pod.Spec.InitContainers) > 0 {
-		ics := make([]corev1.Container, 0, len(pod.Spec.InitContainers))
-		for _, ic := range pod.Spec.InitContainers {
-			ics = append(ics, normalizeInitContainer(ic))
-		}
-		sort.Slice(ics, func(i, j int) bool { return ics[i].Name < ics[j].Name })
-		view.InitContainers = ics
-	}
-
-	return view
 }
 
 func mapsEqual(a, b map[string]string) bool {
@@ -765,8 +684,8 @@ func maskSecretMapDiff(oldMap, newMap map[string]string) (map[string]string, map
 	return cur, tgt
 }
 
-// buildMountPodDiff projects both the running pod and the forward-generated
-// target pod into normalized views, and surfaces masked secret/config diffs if
+// buildMountPodDiff normalizes both the running pod and the forward-generated
+// target pod directly on corev1.PodSpec, and surfaces masked secret diffs when
 // the volume's customer secret changed.
 func buildMountPodDiff(runningPod, targetPod *corev1.Pod, oldSetting, newSetting *config.JfsSetting, needUpgrade bool) MountPodDiffResponse {
 	secretName := ""
@@ -779,23 +698,37 @@ func buildMountPodDiff(runningPod, targetPod *corev1.Pod, oldSetting, newSetting
 		uniqueId = runningPod.Annotations[common.UniqueId]
 	}
 
-	cur := projectMountPodForDiff(runningPod, targetPod, secretName, uniqueId)
-	tgt := projectMountPodForDiff(targetPod, runningPod, secretName, uniqueId)
+	// Preserve CSI Node's configured priorityClassName from the setting so a
+	// non-default --mount-priority-name does not produce a false diff.
+	if targetPod != nil && newSetting != nil && newSetting.Attr != nil && newSetting.Attr.JFSMountPriorityName != "" {
+		targetPod = targetPod.DeepCopy()
+		targetPod.Spec.PriorityClassName = newSetting.Attr.JFSMountPriorityName
+	}
 
-	// Surface secret credential / envs / configs changes when comparing against
-	// an intact previous setting (without ever exposing plaintext credentials).
+	cur := normalizePodForDiff(runningPod, targetPod, secretName, uniqueId)
+	tgt := normalizePodForDiff(targetPod, runningPod, secretName, uniqueId)
+
+	// Surface secret credential / envs / configs changes (masked) when comparing
+	// against an intact previous setting.
 	if cur != nil && tgt != nil && oldSetting != nil && newSetting != nil {
+		curSec := &SecretDiffView{}
+		tgtSec := &SecretDiffView{}
+		hasSecDiff := false
+
 		if !mapsEqual(oldSetting.Envs, newSetting.Envs) {
-			cur.Envs, tgt.Envs = maskSecretMapDiff(oldSetting.Envs, newSetting.Envs)
+			curSec.Envs, tgtSec.Envs = maskSecretMapDiff(oldSetting.Envs, newSetting.Envs)
+			hasSecDiff = true
 		}
 		if !mapsEqual(oldSetting.Configs, newSetting.Configs) {
-			cur.Configs = cloneStringMap(oldSetting.Configs)
-			tgt.Configs = cloneStringMap(newSetting.Configs)
+			curSec.Configs = cloneStringMap(oldSetting.Configs)
+			tgtSec.Configs = cloneStringMap(newSetting.Configs)
+			hasSecDiff = true
 		}
 		applySecretDiff := func(oldVal, newVal string, setCur, setTgt func(string)) {
 			if oldVal == newVal {
 				return
 			}
+			hasSecDiff = true
 			if oldVal != "" {
 				setCur("***")
 			}
@@ -807,262 +740,22 @@ func buildMountPodDiff(runningPod, targetPod *corev1.Pod, oldSetting, newSetting
 				}
 			}
 		}
-		applySecretDiff(oldSetting.Token, newSetting.Token, func(v string) { cur.Token = v }, func(v string) { tgt.Token = v })
-		applySecretDiff(oldSetting.SecretKey, newSetting.SecretKey, func(v string) { cur.SecretKey = v }, func(v string) { tgt.SecretKey = v })
-		applySecretDiff(oldSetting.SecretKey2, newSetting.SecretKey2, func(v string) { cur.SecretKey2 = v }, func(v string) { tgt.SecretKey2 = v })
-		applySecretDiff(oldSetting.Passphrase, newSetting.Passphrase, func(v string) { cur.Passphrase = v }, func(v string) { tgt.Passphrase = v })
-		applySecretDiff(oldSetting.EncryptRsaKey, newSetting.EncryptRsaKey, func(v string) { cur.EncryptRsaKey = v }, func(v string) { tgt.EncryptRsaKey = v })
-		applySecretDiff(oldSetting.MetaUrl, newSetting.MetaUrl, func(v string) { cur.MetaUrl = v }, func(v string) { tgt.MetaUrl = v })
+		applySecretDiff(oldSetting.Token, newSetting.Token, func(v string) { curSec.Token = v }, func(v string) { tgtSec.Token = v })
+		applySecretDiff(oldSetting.SecretKey, newSetting.SecretKey, func(v string) { curSec.SecretKey = v }, func(v string) { tgtSec.SecretKey = v })
+		applySecretDiff(oldSetting.SecretKey2, newSetting.SecretKey2, func(v string) { curSec.SecretKey2 = v }, func(v string) { tgtSec.SecretKey2 = v })
+		applySecretDiff(oldSetting.Passphrase, newSetting.Passphrase, func(v string) { curSec.Passphrase = v }, func(v string) { tgtSec.Passphrase = v })
+		applySecretDiff(oldSetting.EncryptRsaKey, newSetting.EncryptRsaKey, func(v string) { curSec.EncryptRsaKey = v }, func(v string) { tgtSec.EncryptRsaKey = v })
+		applySecretDiff(oldSetting.MetaUrl, newSetting.MetaUrl, func(v string) { curSec.MetaUrl = v }, func(v string) { tgtSec.MetaUrl = v })
+
+		if hasSecDiff {
+			cur.Secret = curSec
+			tgt.Secret = tgtSec
+		}
 	}
 
 	return MountPodDiffResponse{
 		NeedUpgrade: needUpgrade,
 		Current:     cur,
 		Target:      tgt,
-	}
-}
-
-// syncOldSettingFromMountPod reconciles oldSetting with the actual running
-// mount pod spec for the exported GenPodDiffs API (used by kubectl-jfs-plugin).
-func syncOldSettingFromMountPod(oldSetting, newSetting *config.JfsSetting, pod *corev1.Pod) {
-	if oldSetting == nil || pod == nil {
-		return
-	}
-	c := findMountContainer(pod)
-	if c == nil {
-		return
-	}
-	if oldSetting.Attr == nil {
-		oldSetting.Attr = &config.PodAttr{}
-	}
-	var newAttr *config.PodAttr
-	if newSetting != nil {
-		newAttr = newSetting.Attr
-	}
-	secretName := oldSetting.SecretName
-	if secretName == "" && newSetting != nil {
-		secretName = newSetting.SecretName
-	}
-	uniqueId := oldSetting.UniqueId
-	if uniqueId == "" {
-		uniqueId = pod.Annotations[common.UniqueId]
-	}
-
-	oldSetting.Attr.Image = c.Image
-
-	if newAttr != nil && newAttr.ImagePullPolicy != "" {
-		oldSetting.Attr.ImagePullPolicy = c.ImagePullPolicy
-	} else if c.ImagePullPolicy != "" && c.ImagePullPolicy != defaultPullPolicyForImage(c.Image) {
-		oldSetting.Attr.ImagePullPolicy = c.ImagePullPolicy
-	} else {
-		oldSetting.Attr.ImagePullPolicy = ""
-	}
-
-	var desiredRes corev1.ResourceRequirements
-	if newAttr != nil {
-		desiredRes = newAttr.Resources
-	}
-	oldSetting.Attr.Resources = alignResources(c.Resources, desiredRes)
-
-	oldSetting.Attr.HostNetwork = pod.Spec.HostNetwork
-	oldSetting.Attr.HostPID = pod.Spec.HostPID
-	oldSetting.Attr.DNSConfig = pod.Spec.DNSConfig.DeepCopy()
-	if newAttr != nil && newAttr.DNSPolicy != "" {
-		oldSetting.Attr.DNSPolicy = pod.Spec.DNSPolicy
-	} else if pod.Spec.DNSPolicy != "" && pod.Spec.DNSPolicy != corev1.DNSClusterFirst {
-		oldSetting.Attr.DNSPolicy = pod.Spec.DNSPolicy
-	} else {
-		oldSetting.Attr.DNSPolicy = ""
-	}
-
-	if newAttr != nil && newAttr.TerminationGracePeriodSeconds != nil {
-		oldSetting.Attr.TerminationGracePeriodSeconds = pod.Spec.TerminationGracePeriodSeconds
-	} else if pod.Spec.TerminationGracePeriodSeconds != nil && *pod.Spec.TerminationGracePeriodSeconds != 10 {
-		oldSetting.Attr.TerminationGracePeriodSeconds = pod.Spec.TerminationGracePeriodSeconds
-	} else {
-		oldSetting.Attr.TerminationGracePeriodSeconds = nil
-	}
-
-	oldSetting.Attr.LivenessProbe = normalizeProbe(c.LivenessProbe)
-	oldSetting.Attr.ReadinessProbe = normalizeProbe(c.ReadinessProbe)
-	oldSetting.Attr.StartupProbe = normalizeProbe(c.StartupProbe)
-	if c.Lifecycle != nil && !isDefaultUmountLifecycle(c.Lifecycle) {
-		oldSetting.Attr.Lifecycle = c.Lifecycle.DeepCopy()
-	} else {
-		oldSetting.Attr.Lifecycle = nil
-	}
-	if len(pod.Spec.InitContainers) > 0 {
-		ics := make([]corev1.Container, 0, len(pod.Spec.InitContainers))
-		for _, ic := range pod.Spec.InitContainers {
-			ics = append(ics, normalizeInitContainer(ic))
-		}
-		oldSetting.Attr.InitContainers = ics
-	} else {
-		oldSetting.Attr.InitContainers = nil
-	}
-
-	var env []corev1.EnvVar
-	for _, e := range c.Env {
-		if _, internal := config.CSISetEnvMap[e.Name]; internal {
-			continue
-		}
-		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil &&
-			isMountSecretRef(e.ValueFrom.SecretKeyRef.Name, secretName, uniqueId) {
-			continue
-		}
-		env = append(env, normalizeEnvVar(e))
-	}
-	oldSetting.Attr.Env = env
-
-	var volumes []corev1.Volume
-	for _, v := range pod.Spec.Volumes {
-		if !isInternalMountVolume(v.Name) {
-			volumes = append(volumes, normalizeVolume(v))
-		}
-	}
-	oldSetting.Attr.Volumes = volumes
-
-	var volumeMounts []corev1.VolumeMount
-	for _, vm := range c.VolumeMounts {
-		if !isInternalMountVolume(vm.Name) {
-			volumeMounts = append(volumeMounts, *vm.DeepCopy())
-		}
-	}
-	oldSetting.Attr.VolumeMounts = volumeMounts
-
-	var volumeDevices []corev1.VolumeDevice
-	for _, vd := range c.VolumeDevices {
-		if !isInternalMountVolume(vd.Name) {
-			volumeDevices = append(volumeDevices, *vd.DeepCopy())
-		}
-	}
-	oldSetting.Attr.VolumeDevices = volumeDevices
-
-	oldSetting.DeletedDelay = pod.Annotations[common.DeleteDelayTimeKey]
-	oldSetting.CleanCache = pod.Annotations[common.CleanCache] == "true"
-
-	reconcileMap := func(oldMap, newMap, podMap map[string]string) map[string]string {
-		keys := make(map[string]struct{}, len(oldMap)+len(newMap))
-		for k := range oldMap {
-			keys[k] = struct{}{}
-		}
-		for k := range newMap {
-			keys[k] = struct{}{}
-		}
-		if len(keys) == 0 {
-			return nil
-		}
-		out := make(map[string]string)
-		for k := range keys {
-			if v, ok := podMap[k]; ok {
-				out[k] = v
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	}
-	var newLabels, newAnnotations map[string]string
-	if newAttr != nil {
-		newLabels = newAttr.Labels
-		newAnnotations = newAttr.Annotations
-	}
-	oldSetting.Attr.Labels = reconcileMap(oldSetting.Attr.Labels, newLabels, pod.Labels)
-	oldSetting.Attr.Annotations = reconcileMap(oldSetting.Attr.Annotations, newAnnotations, pod.Annotations)
-
-	if podOpts, ok := parseMountOptionsFromPod(pod); ok {
-		newOptKeys := make(map[string]bool)
-		if newSetting != nil {
-			for _, o := range newSetting.Options {
-				newOptKeys[optionKey(o)] = true
-			}
-		}
-		filtered := make([]string, 0, len(podOpts))
-		for _, opt := range podOpts {
-			k := optionKey(opt)
-			if k == "metrics" && !newOptKeys["metrics"] && (opt == "metrics=0.0.0.0:9567" || opt == "metrics=0.0.0.0:0") {
-				continue
-			}
-			if _, auto := config.CSISetOptsMap[k]; auto && k != "metrics" && !newOptKeys[k] {
-				continue
-			}
-			if k == "subdir" && !newOptKeys["subdir"] {
-				continue
-			}
-			filtered = append(filtered, opt)
-		}
-		oldSetting.Options = filtered
-	}
-}
-
-func normalizeSettingForDiff(s *config.JfsSetting) {
-	if s == nil {
-		return
-	}
-	if len(s.Options) > 0 {
-		seen := make(map[string]struct{}, len(s.Options))
-		dedup := make([]string, 0, len(s.Options))
-		for _, opt := range s.Options {
-			if _, ok := seen[opt]; ok {
-				continue
-			}
-			seen[opt] = struct{}{}
-			dedup = append(dedup, opt)
-		}
-		sort.Strings(dedup)
-		s.Options = dedup
-	}
-	sort.Strings(s.HostPath)
-	sort.Strings(s.CacheDirs)
-	if s.Attr != nil {
-		for i := range s.Attr.Env {
-			s.Attr.Env[i] = normalizeEnvVar(s.Attr.Env[i])
-		}
-		sort.Slice(s.Attr.Env, func(i, j int) bool { return s.Attr.Env[i].Name < s.Attr.Env[j].Name })
-		for i := range s.Attr.Volumes {
-			s.Attr.Volumes[i] = normalizeVolume(s.Attr.Volumes[i])
-		}
-		sort.Slice(s.Attr.Volumes, func(i, j int) bool { return s.Attr.Volumes[i].Name < s.Attr.Volumes[j].Name })
-		sortVolumeMounts(s.Attr.VolumeMounts)
-		sort.Slice(s.Attr.VolumeDevices, func(i, j int) bool { return s.Attr.VolumeDevices[i].Name < s.Attr.VolumeDevices[j].Name })
-		sort.Slice(s.Attr.CacheDirs, func(i, j int) bool {
-			a, b := s.Attr.CacheDirs[i], s.Attr.CacheDirs[j]
-			if a.Type != b.Type {
-				return a.Type < b.Type
-			}
-			if a.Name != b.Name {
-				return a.Name < b.Name
-			}
-			return a.Path < b.Path
-		})
-		for i := range s.Attr.InitContainers {
-			s.Attr.InitContainers[i] = normalizeInitContainer(s.Attr.InitContainers[i])
-		}
-		sort.Slice(s.Attr.InitContainers, func(i, j int) bool { return s.Attr.InitContainers[i].Name < s.Attr.InitContainers[j].Name })
-		s.Attr.LivenessProbe = normalizeProbe(s.Attr.LivenessProbe)
-		s.Attr.ReadinessProbe = normalizeProbe(s.Attr.ReadinessProbe)
-		s.Attr.StartupProbe = normalizeProbe(s.Attr.StartupProbe)
-		if len(s.Attr.Labels) == 0 {
-			s.Attr.Labels = nil
-		}
-		if len(s.Attr.Annotations) == 0 {
-			s.Attr.Annotations = nil
-		}
-		if len(s.Attr.Env) == 0 {
-			s.Attr.Env = nil
-		}
-		if len(s.Attr.Volumes) == 0 {
-			s.Attr.Volumes = nil
-		}
-		if len(s.Attr.VolumeMounts) == 0 {
-			s.Attr.VolumeMounts = nil
-		}
-		if len(s.Attr.VolumeDevices) == 0 {
-			s.Attr.VolumeDevices = nil
-		}
-		if len(s.Attr.InitContainers) == 0 {
-			s.Attr.InitContainers = nil
-		}
 	}
 }

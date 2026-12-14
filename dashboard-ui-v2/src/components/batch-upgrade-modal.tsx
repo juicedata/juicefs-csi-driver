@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   AutoComplete,
   Button,
@@ -41,7 +41,7 @@ import {
 } from '@/hooks/job-api.ts'
 import { usePVCsBasicInfo, usePVCsWithUniqueId } from '@/hooks/pv-api.ts'
 import { useNodes } from '@/hooks/use-api.ts'
-import { PodDiffConfig, PVCBasicInfo } from '@/types/k8s.ts'
+import { PVCBasicInfo } from '@/types/k8s.ts'
 
 const BatchUpgradeModalBody: React.FC<{
   onOk: () => void
@@ -60,7 +60,6 @@ const BatchUpgradeModalBody: React.FC<{
   const [selectedNode, setSelectedNode] = useState('')
   const [debouncedNode] = useDebounceValue(selectedNode, 300)
   const { data: nodes, isValidating: nodesLoading } = useNodes()
-  const [allNodes, setAllNodes] = useState<string[]>([])
   const { data: sidecarTargets, isLoading: sidecarTargetsLoading } =
     useSidecarUpgradeTargets(
       targetKind === 'sidecar' ? debouncedSidecarNamespace : '',
@@ -70,7 +69,10 @@ const BatchUpgradeModalBody: React.FC<{
   const [ignoreError, setIgnoreError] = useState(false)
   const [force, setForce] = useState(false)
   const [newJobName, setNewJobName] = useState(() => genNewJobName())
-  const [diffPods, setDiffPods] = useState<PodDiffConfig[]>([])
+  const [mountPodTargets, setMountPodTargets] = useState({
+    hasTargets: false,
+    loading: false,
+  })
   const [sidecarPage, setSidecarPage] = useState({
     current: 1,
     pageSize: 10,
@@ -79,7 +81,15 @@ const BatchUpgradeModalBody: React.FC<{
   const [createState, actions] = useCreateUpgradeJob()
   const navigate = useNavigate()
 
-  const nodeOptions = allNodes.map((item) => ({ value: item }))
+  const nodeOptions = useMemo(
+    () =>
+      [
+        'All Nodes',
+        ...(nodes?.map((node) => node.metadata?.name || '').filter(Boolean) ||
+          []),
+      ].map((item) => ({ value: item })),
+    [nodes],
+  )
 
   const resolvedPVCName = selectedPVC?.PVC
     ? `${selectedPVC.PVC.metadata?.namespace}/${selectedPVC.PVC.metadata?.name}`
@@ -121,7 +131,7 @@ const BatchUpgradeModalBody: React.FC<{
   useEffect(() => {
     if (targetKind === 'sidecar') {
       setSelectedPVCName('')
-      setDiffPods([])
+      setMountPodTargets({ hasTargets: false, loading: false })
       setSidecarPage((prev) => ({ ...prev, current: 1 }))
     }
   }, [targetKind])
@@ -129,13 +139,6 @@ const BatchUpgradeModalBody: React.FC<{
   useEffect(() => {
     setSidecarPage((prev) => ({ ...prev, current: 1 }))
   }, [sidecarNamespace])
-
-  useEffect(() => {
-    setAllNodes([
-      'All Nodes',
-      ...(nodes?.map((node) => node.metadata?.name || '').filter(Boolean) || []),
-    ])
-  }, [nodes])
 
   const pvcResolved = selectedPVCName.trim() === '' || uniqueId !== ''
   const nodeSettled = selectedNode === debouncedNode
@@ -145,7 +148,9 @@ const BatchUpgradeModalBody: React.FC<{
       ? sidecarNsSettled &&
         debouncedSidecarNamespace.trim() !== '' &&
         ((sidecarTargets?.total || 0) > 0 || force)
-      : pvcResolved && nodeSettled && (diffPods.length > 0 || force)
+      : pvcResolved &&
+        nodeSettled &&
+        ((!mountPodTargets.loading && mountPodTargets.hasTargets) || force)
 
   return (
     <Modal
@@ -289,14 +294,14 @@ const BatchUpgradeModalBody: React.FC<{
         <PodToUpgradeTable
           nodeName={debouncedNode}
           uniqueId={uniqueId}
-          setDiffPods={setDiffPods}
+          onStatusChange={setMountPodTargets}
           enabled={pvcResolved}
         />
       ) : (
         <div style={{ marginTop: 16 }}>
           {sidecarNamespace.trim() === '' ? (
             <FormattedMessage id="sidecarUpgradeHint" />
-          ) : sidecarTargetsLoading ? (
+          ) : !sidecarNsSettled || sidecarTargetsLoading ? (
             <div>Loading...</div>
           ) : (sidecarTargets?.total || 0) > 0 ? (
             <List

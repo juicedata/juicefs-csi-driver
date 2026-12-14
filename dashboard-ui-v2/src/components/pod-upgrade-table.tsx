@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import React, { useEffect, useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { ProCard, ProColumns, ProTable } from '@ant-design/pro-components'
 import {
   Button,
@@ -47,14 +47,13 @@ const PodUpgradeTable: React.FC<{
   failReasons: Map<string, string>
 }> = (props) => {
   const { upgradeJob, diffStatus, failReasons } = props
-  const [podMap, setPodMap] = useState<Map<string, PodDiffConfig>>()
-  const [mountPods, setMountPods] = useState<UpgradeType[]>([])
-  const [pagination, setPagination] = useState<TablePaginationConfig>({
+  const [pagination, setPagination] = useState<{
+    current: number
+    pageSize: number
+  }>({
     current: 1,
     pageSize: 10,
-    total: 0,
   })
-  const [upgradeType, setUpgradeType] = useState<string>('mountPod')
   const [activeTarget, setActiveTarget] = useState<{
     statusKey: string
     title: string
@@ -63,53 +62,51 @@ const PodUpgradeTable: React.FC<{
     isSidecar: boolean
   } | null>(null)
 
+  const upgradeType = useMemo(() => getUpgradeType(upgradeJob), [upgradeJob])
+
   const { data: sidecarDiffs, isLoading: sidecarDiffsLoading } =
     useUpgradeJobDiff(
       upgradeJob?.job?.metadata?.name || '',
       upgradeType === 'sidecar',
     )
 
-  useEffect(() => {
-    const newMap = new Map<string, PodDiffConfig>()
+  const podMap = useMemo(() => {
+    const map = new Map<string, PodDiffConfig>()
     upgradeJob?.diffs?.forEach((poddiff) => {
       const podName = poddiff.pod?.metadata?.name || ''
       if (podName) {
-        newMap.set(podName, poddiff)
+        map.set(podName, poddiff)
       }
     })
-    setPodMap(newMap)
-    const pods = upgradeJob?.config.batches.map((mp): UpgradeType[] => {
-      return mp.map((podUpgrade) => {
-        return {
-          key: getUpgradeStatusKey(podUpgrade),
-          statusKey: getUpgradeStatusKey(podUpgrade),
+    return map
+  }, [upgradeJob])
+
+  const mountPods = useMemo(() => {
+    const rows: UpgradeType[] = []
+    upgradeJob?.config.batches.forEach((batch) => {
+      batch.forEach((podUpgrade) => {
+        const statusKey = getUpgradeStatusKey(podUpgrade)
+        rows.push({
+          key: statusKey,
+          statusKey,
           name: podUpgrade.name,
           namespace: podUpgrade.namespace,
-          status: diffStatus.get(getUpgradeStatusKey(podUpgrade)) || '',
-        }
+          status: diffStatus.get(statusKey) || '',
+        })
       })
     })
-    const mountPodUpgrades: UpgradeType[] = []
-    if (pods) {
-      for (let i = 0; i < (pods.length || 0); i++) {
-        for (let j = 0; j < (pods[i].length || 0); j++) {
-          mountPodUpgrades.push(pods[i][j])
-        }
-      }
-    }
-    setMountPods(mountPodUpgrades)
-    setPagination((prev) => ({
-      ...prev,
-      total: getUpgradeTableTotal(upgradeJob, mountPodUpgrades.length),
-    }))
-    const type = getUpgradeType(upgradeJob)
-    setUpgradeType(type)
+    return rows
   }, [upgradeJob, diffStatus])
 
+  const total = getUpgradeTableTotal(upgradeJob, mountPods.length)
+
   const handleTableChange: TableProps<UpgradeType>['onChange'] = (
-    nextPagination,
+    nextPagination: TablePaginationConfig,
   ) => {
-    setPagination(nextPagination)
+    setPagination({
+      current: nextPagination.current || 1,
+      pageSize: nextPagination.pageSize || 10,
+    })
   }
   const getUpgradeTableTitle = (): string => {
     if (upgradeType === 'sidecar') {
@@ -224,7 +221,7 @@ const PodUpgradeTable: React.FC<{
         dataSource={mountPods}
         onChange={handleTableChange}
         search={false}
-        pagination={pagination.total ? pagination : false}
+        pagination={total ? { ...pagination, total } : false}
         options={false}
         rowKey={(row) => row.key}
       />

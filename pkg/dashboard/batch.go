@@ -861,6 +861,59 @@ func (api *API) fetchDiffResources(ctx context.Context, mountPods []corev1.Pod) 
 	return pvs, pvcs, secrets, nodeMap, nil
 }
 
+type diffResourceIndex struct {
+	pvMap              map[string]*corev1.PersistentVolume
+	pvcMap             map[string]*corev1.PersistentVolumeClaim
+	secretMap          map[string]*corev1.Secret
+	custSecretByNSName map[string]*corev1.Secret
+	custSecretByName   map[string]*corev1.Secret
+	nodeMap            map[string]*corev1.Node
+}
+
+func newDiffResourceIndex(pvs []corev1.PersistentVolume, pvcs []corev1.PersistentVolumeClaim, secrets []corev1.Secret, nodeMap map[string]*corev1.Node) *diffResourceIndex {
+	idx := &diffResourceIndex{
+		pvMap:              make(map[string]*corev1.PersistentVolume, len(pvs)),
+		pvcMap:             make(map[string]*corev1.PersistentVolumeClaim, len(pvcs)),
+		secretMap:          make(map[string]*corev1.Secret),
+		custSecretByNSName: make(map[string]*corev1.Secret, len(secrets)),
+		custSecretByName:   make(map[string]*corev1.Secret, len(secrets)),
+		nodeMap:            nodeMap,
+	}
+	for i := range pvs {
+		idx.pvMap[pvs[i].Name] = &pvs[i]
+	}
+	for i := range pvcs {
+		idx.pvcMap[pvcs[i].Spec.VolumeName] = &pvcs[i]
+	}
+	for i := range secrets {
+		s := &secrets[i]
+		if uid := getUniqueIdFromSecretName(s.Name); uid != "" {
+			idx.secretMap[uid] = s
+		}
+		idx.custSecretByNSName[s.Namespace+"/"+s.Name] = s
+		idx.custSecretByName[s.Name] = s
+	}
+	return idx
+}
+
+func (idx *diffResourceIndex) lookup(pod *corev1.Pod) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, *corev1.Secret, *corev1.Secret, *corev1.Node) {
+	uniqueId := pod.Annotations[common.UniqueId]
+	pv := idx.pvMap[uniqueId]
+	pvc := idx.pvcMap[uniqueId]
+	pvcSecret := idx.secretMap[uniqueId]
+	var custSecret *corev1.Secret
+	if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
+		ref := pv.Spec.CSI.NodePublishSecretRef
+		if ref.Namespace != "" {
+			custSecret = idx.custSecretByNSName[ref.Namespace+"/"+ref.Name]
+		}
+		if custSecret == nil {
+			custSecret = idx.custSecretByName[ref.Name]
+		}
+	}
+	return pv, pvc, pvcSecret, custSecret, idx.nodeMap[pod.Spec.NodeName]
+}
+
 // listPodsNeedingUpgrade filters mountPods down to those whose renewed config
 // hash differs from the running pod's juicefs-hash label.
 func (api *API) listPodsNeedingUpgrade(ctx context.Context, mountPods []corev1.Pod) ([]corev1.Pod, error) {
@@ -871,26 +924,7 @@ func (api *API) listPodsNeedingUpgrade(ctx context.Context, mountPods []corev1.P
 	if err != nil {
 		return nil, err
 	}
-
-	pvMap := make(map[string]*corev1.PersistentVolume, len(pvs))
-	pvcMap := make(map[string]*corev1.PersistentVolumeClaim, len(pvcs))
-	secretMap := make(map[string]*corev1.Secret)
-	custSecretByNSName := make(map[string]*corev1.Secret, len(secrets))
-	custSecretByName := make(map[string]*corev1.Secret, len(secrets))
-	for i := range pvs {
-		pvMap[pvs[i].Name] = &pvs[i]
-	}
-	for i := range pvcs {
-		pvcMap[pvcs[i].Spec.VolumeName] = &pvcs[i]
-	}
-	for i := range secrets {
-		s := &secrets[i]
-		if uid := getUniqueIdFromSecretName(s.Name); uid != "" {
-			secretMap[uid] = s
-		}
-		custSecretByNSName[s.Namespace+"/"+s.Name] = s
-		custSecretByName[s.Name] = s
-	}
+	idx := newDiffResourceIndex(pvs, pvcs, secrets, nodeMap)
 
 	globalConfigMu.Lock()
 	defer globalConfigMu.Unlock()
@@ -903,21 +937,7 @@ func (api *API) listPodsNeedingUpgrade(ctx context.Context, mountPods []corev1.P
 	needUpdatePods := make([]corev1.Pod, 0)
 	for _, pod := range mountPods {
 		po := pod
-		uniqueId := po.Annotations[common.UniqueId]
-		pv := pvMap[uniqueId]
-		pvc := pvcMap[uniqueId]
-		pvcSecret := secretMap[uniqueId]
-		var custSecret *corev1.Secret
-		if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
-			ref := pv.Spec.CSI.NodePublishSecretRef
-			if ref.Namespace != "" {
-				custSecret = custSecretByNSName[ref.Namespace+"/"+ref.Name]
-			}
-			if custSecret == nil {
-				custSecret = custSecretByName[ref.Name]
-			}
-		}
-		node := nodeMap[po.Spec.NodeName]
+		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po)
 
 		newSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
@@ -1063,46 +1083,13 @@ func (api *API) getMountPodDiff() gin.HandlerFunc {
 
 // used in kubectl plugin
 func GenPodDiffs(mountPods []corev1.Pod, shouldDiff bool, pvs []corev1.PersistentVolume, pvcs []corev1.PersistentVolumeClaim, secrets []corev1.Secret, nodeMap map[string]*corev1.Node) ([]corev1.Pod, []PodDiff, error) {
-	pvMap := make(map[string]*corev1.PersistentVolume)
-	pvcMap := make(map[string]*corev1.PersistentVolumeClaim)
-	secretMap := make(map[string]*corev1.Secret)
-	custSecretByNSName := make(map[string]*corev1.Secret)
-	custSecretByName := make(map[string]*corev1.Secret)
-	for i := range pvs {
-		pvMap[pvs[i].Name] = &pvs[i]
-	}
-	for i := range pvcs {
-		pvcMap[pvcs[i].Spec.VolumeName] = &pvcs[i]
-	}
-	for i := range secrets {
-		s := &secrets[i]
-		uniqueId := getUniqueIdFromSecretName(s.Name)
-		if uniqueId != "" {
-			secretMap[uniqueId] = s
-		}
-		custSecretByNSName[s.Namespace+"/"+s.Name] = s
-		custSecretByName[s.Name] = s
-	}
+	idx := newDiffResourceIndex(pvs, pvcs, secrets, nodeMap)
 
 	var needUpdatePods []corev1.Pod
 	var podDiffs []PodDiff
 	for _, pod := range mountPods {
 		po := pod
-		uniqueId := po.Annotations[common.UniqueId]
-		pv := pvMap[uniqueId]
-		pvc := pvcMap[uniqueId]
-		pvcSecret := secretMap[uniqueId]
-		var custSecret *corev1.Secret
-		if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
-			ref := pv.Spec.CSI.NodePublishSecretRef
-			if ref.Namespace != "" {
-				custSecret = custSecretByNSName[ref.Namespace+"/"+ref.Name]
-			}
-			if custSecret == nil {
-				custSecret = custSecretByName[ref.Name]
-			}
-		}
-		node := nodeMap[po.Spec.NodeName]
+		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po)
 
 		newSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
@@ -1124,16 +1111,9 @@ func GenPodDiffs(mountPods []corev1.Pod, shouldDiff bool, pvs []corev1.Persisten
 			batchLog.Error(err, "revert old setting for pod failed, skip", "pod", po.Name)
 			continue
 		}
-		secretOutdated := pvcSecret == nil ||
-			config.GenHashOfSetting(batchLog, *oldSetting) != po.Labels[common.PodJuiceHashLabelKey]
-		if secretOutdated {
-			syncOldSettingFromMountPod(oldSetting, newSetting, &po)
-		}
 
 		newSetting = newSetting.Safe(oldSetting)
 		oldSetting = oldSetting.Safe(nil)
-		normalizeSettingForDiff(oldSetting)
-		normalizeSettingForDiff(newSetting)
 
 		needUpdatePods = append(needUpdatePods, po)
 		pd := PodDiff{

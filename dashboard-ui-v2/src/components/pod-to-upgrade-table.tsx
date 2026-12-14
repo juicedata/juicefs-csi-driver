@@ -33,10 +33,10 @@ import { PodDiffConfig } from '@/types/k8s.ts'
 const PodToUpgradeTable: React.FC<{
   nodeName?: string
   uniqueId?: string
-  setDiffPods: (podDiff: PodDiffConfig[]) => void
+  onStatusChange: (status: { hasTargets: boolean; loading: boolean }) => void
   enabled?: boolean
 }> = (props) => {
-  const { nodeName, uniqueId, setDiffPods, enabled = true } = props
+  const { nodeName, uniqueId, onStatusChange, enabled = true } = props
   const filterKey = `${nodeName || ''}\0${uniqueId || ''}`
   const [pageState, setPageState] = useState<{
     filterKey: string
@@ -73,9 +73,15 @@ const PodToUpgradeTable: React.FC<{
     })
   }
 
+  const total = enabled ? diffPods?.total || 0 : 0
+  const loading = enabled && diffLoading
+
   useEffect(() => {
-    setDiffPods(enabled ? diffPods?.pods || [] : [])
-  }, [enabled, diffPods, setDiffPods])
+    onStatusChange({
+      hasTargets: total > 0,
+      loading,
+    })
+  }, [total, loading, onStatusChange])
 
   const upgradeColumn: ProColumns<PodDiffConfig>[] = [
     {
@@ -115,15 +121,13 @@ const PodToUpgradeTable: React.FC<{
     },
   ]
 
-  const total = enabled ? diffPods?.total || 0 : 0
-
   return (
     <>
       <ProTable<PodDiffConfig>
         className="diff-pods-table"
         columns={upgradeColumn}
         dataSource={enabled ? diffPods?.pods : []}
-        loading={enabled && diffLoading}
+        loading={loading}
         onChange={handleTableChange}
         search={false}
         cardProps={{ bodyStyle: { padding: 0 } }}

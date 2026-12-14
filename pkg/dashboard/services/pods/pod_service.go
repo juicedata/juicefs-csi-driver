@@ -522,25 +522,7 @@ func (s *podService) ListUpgradePods(c *gin.Context, uniqueId string, nodeName s
 		},
 	}
 	if uniqueId != "" {
-		if strings.Contains(uniqueId, ",") {
-			rawParts := strings.Split(uniqueId, ",")
-			ids := make([]string, 0, len(rawParts))
-			for _, part := range rawParts {
-				if trimmed := strings.TrimSpace(part); trimmed != "" {
-					ids = append(ids, trimmed)
-				}
-			}
-			if len(ids) == 0 {
-				return []corev1.Pod{}, nil
-			}
-			ls.MatchExpressions = append(ls.MatchExpressions, metav1.LabelSelectorRequirement{
-				Key:      common.PodUniqueIdLabelKey,
-				Operator: metav1.LabelSelectorOpIn,
-				Values:   ids,
-			})
-		} else {
-			ls.MatchLabels[common.PodUniqueIdLabelKey] = uniqueId
-		}
+		ls.MatchLabels[common.PodUniqueIdLabelKey] = uniqueId
 	}
 	sls, err := metav1.LabelSelectorAsSelector(ls)
 	if err != nil {
