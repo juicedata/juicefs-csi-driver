@@ -64,11 +64,14 @@ const PodUpgradeTable: React.FC<{
 
   const upgradeType = useMemo(() => getUpgradeType(upgradeJob), [upgradeJob])
 
-  const { data: sidecarDiffs, isLoading: sidecarDiffsLoading } =
-    useUpgradeJobDiff(
-      upgradeJob?.job?.metadata?.name || '',
-      upgradeType === 'sidecar',
-    )
+  const {
+    data: sidecarDiffs,
+    error: sidecarDiffsError,
+    isLoading: sidecarDiffsLoading,
+  } = useUpgradeJobDiff(
+    upgradeJob?.job?.metadata?.name || '',
+    upgradeType === 'sidecar',
+  )
 
   const podMap = useMemo(() => {
     const map = new Map<string, PodDiffConfig>()
@@ -237,6 +240,7 @@ const PodUpgradeTable: React.FC<{
             : undefined
         }
         sidecarLoading={sidecarDiffsLoading}
+        sidecarError={sidecarDiffsError}
         isSidecar={activeTarget?.isSidecar}
       />
     </ProCard>

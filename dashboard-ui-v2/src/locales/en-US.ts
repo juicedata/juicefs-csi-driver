@@ -583,5 +583,8 @@ export default {
   collapseWarnings: 'Collapse',
   diffCurrentConfig: 'Current',
   diffTargetConfig: 'Target',
+  diffUnavailable: 'Configuration differences are unavailable for this target.',
+  diffNoChanges: 'No visible configuration differences found.',
+  diffNoUpgradeNeeded: 'The current configuration matches the target. No upgrade is needed.',
   diffNoVisibleChanges: 'No visible configuration differences found. This upgrade may be triggered by a CSI driver version update or internal hash change.',
 }

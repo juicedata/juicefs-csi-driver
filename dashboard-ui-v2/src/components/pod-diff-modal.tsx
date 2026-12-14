@@ -50,6 +50,7 @@ export type PodDiffModalProps = {
   podName?: string
   sidecarDiff?: SidecarUpgradeDiff
   sidecarLoading?: boolean
+  sidecarError?: unknown
   isSidecar?: boolean
 }
 
@@ -61,6 +62,7 @@ const PodDiffModal: React.FC<PodDiffModalProps> = ({
   podName,
   sidecarDiff,
   sidecarLoading,
+  sidecarError,
   isSidecar,
 }) => {
   const intl = useIntl()
@@ -74,32 +76,38 @@ const PodDiffModal: React.FC<PodDiffModalProps> = ({
   const loading = isSidecar
     ? Boolean(sidecarLoading && !sidecarDiff)
     : mountPodDiffLoading || mountPodDiffValidating
+  const error = isSidecar ? sidecarError : mountPodDiffError
+  const { current, target, needUpgrade } = mountPodDiff ?? {}
 
   const diffData = useMemo(() => {
     if (isSidecar) {
+      if (!sidecarDiff) return null
       const oldYaml = toYaml({
-        image: sidecarDiff?.currentImage || '-',
-        mountArgs: sidecarDiff?.currentMountArgs || [],
+        image: sidecarDiff.currentImage || '-',
+        mountArgs: sidecarDiff.currentMountArgs || [],
       })
       const newYaml = toYaml({
-        image: sidecarDiff?.targetImage || '-',
-        mountArgs: sidecarDiff?.targetMountArgs || [],
+        image: sidecarDiff.targetImage || '-',
+        mountArgs: sidecarDiff.targetMountArgs || [],
       })
       return {
         oldValue: oldYaml,
         newValue: newYaml,
         hasVisibleDiff: oldYaml !== newYaml,
+        emptyMessage: 'diffNoChanges',
       }
     }
 
-    const oldYaml = toYaml(mountPodDiff?.current)
-    const newYaml = toYaml(mountPodDiff?.target)
+    if (!current || !target) return null
+    const oldYaml = toYaml(current)
+    const newYaml = toYaml(target)
     return {
       oldValue: oldYaml,
       newValue: newYaml,
       hasVisibleDiff: oldYaml !== newYaml,
+      emptyMessage: needUpgrade ? 'diffNoVisibleChanges' : 'diffNoUpgradeNeeded',
     }
-  }, [isSidecar, sidecarDiff, mountPodDiff])
+  }, [isSidecar, sidecarDiff, current, target, needUpgrade])
 
   return (
     <Modal
@@ -123,15 +131,17 @@ const PodDiffModal: React.FC<PodDiffModalProps> = ({
         <div style={{ textAlign: 'center', padding: '48px 0' }}>
           <Spin />
         </div>
-      ) : !isSidecar && mountPodDiffError ? (
+      ) : error ? (
         <Alert
           type="error"
           showIcon
-          message={
-            mountPodDiffError instanceof Error
-              ? mountPodDiffError.message
-              : String(mountPodDiffError)
-          }
+          message={error instanceof Error ? error.message : String(error)}
+        />
+      ) : !diffData ? (
+        <Alert
+          type="info"
+          showIcon
+          message={<FormattedMessage id="diffUnavailable" />}
         />
       ) : (
         <>
@@ -140,7 +150,7 @@ const PodDiffModal: React.FC<PodDiffModalProps> = ({
               type="info"
               showIcon
               style={{ marginBottom: 12 }}
-              message={<FormattedMessage id="diffNoVisibleChanges" />}
+              message={<FormattedMessage id={diffData.emptyMessage} />}
             />
           )}
           <div className="pod-diff-modal-body">

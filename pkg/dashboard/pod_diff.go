@@ -26,6 +26,7 @@ import (
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 )
 
 // MountPodDiffResponse is returned by GET /api/v1/pod/:namespace/:name/diff.
@@ -43,20 +44,7 @@ type NormalizedMountPod struct {
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Spec        corev1.PodSpec    `json:"spec"`
-	Secret      *SecretDiffView   `json:"secret,omitempty"`
-}
-
-// SecretDiffView surfaces changes stored only in the volume Secret (never
-// reflected in PodSpec directly) with all credential and secret env values masked.
-type SecretDiffView struct {
-	Envs          map[string]string `json:"envs,omitempty"`
-	Configs       map[string]string `json:"configs,omitempty"`
-	Token         string            `json:"token,omitempty"`
-	SecretKey     string            `json:"secretKey,omitempty"`
-	SecretKey2    string            `json:"secretKey2,omitempty"`
-	Passphrase    string            `json:"passphrase,omitempty"`
-	EncryptRsaKey string            `json:"encryptRsaKey,omitempty"`
-	MetaUrl       string            `json:"metaUrl,omitempty"`
+	Secret      map[string]string `json:"secret,omitempty"`
 }
 
 func defaultPullPolicyForImage(image string) corev1.PullPolicy {
@@ -215,8 +203,8 @@ func normalizeMountCommand(cmd []string) []string {
 }
 
 // isInternalPlumbingVolume matches CSI/K8s internal volumes that are not user
-// configuration. cachedir-* and hostpath-* are intentionally kept so cache and
-// hostPath changes diff directly in PodSpec.
+// configuration. cachedir-*, hostpath-*, and config-* are intentionally kept
+// so cache, hostPath, and secret configs diff directly in PodSpec.
 func isInternalPlumbingVolume(name string) bool {
 	if name == "rsa-key" ||
 		name == "init-config" ||
@@ -226,11 +214,24 @@ func isInternalPlumbingVolume(name string) bool {
 		name == "jfs-root-dir" ||
 		name == "jfs-check-mount" ||
 		strings.HasPrefix(name, "jfs-dir") ||
-		strings.HasPrefix(name, "config-") ||
 		strings.HasPrefix(name, "kube-api-access-") {
 		return true
 	}
 	return false
+}
+
+// isAutoConfigVolumeName matches CSI-generated "config-1", "config-2"... names
+// produced when mounting customer secret configs in map iteration order.
+func isAutoConfigVolumeName(name string) bool {
+	if !strings.HasPrefix(name, "config-") || len(name) <= len("config-") {
+		return false
+	}
+	for i := len("config-"); i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isMountSecretRef(secretRefName, expectedSecretName, uniqueId string) bool {
@@ -349,7 +350,7 @@ func sortVolumeMounts(mounts []corev1.VolumeMount) {
 	})
 }
 
-func normalizeContainer(c corev1.Container, ref *corev1.Container, isMount bool, secretName, uniqueId string) corev1.Container {
+func normalizeContainer(c corev1.Container, ref *corev1.Container, isMount bool, secretName, uniqueId string, volRename map[string]string) corev1.Container {
 	cp := *c.DeepCopy()
 	if cp.TerminationMessagePath == corev1.TerminationMessagePathDefault {
 		cp.TerminationMessagePath = ""
@@ -398,7 +399,6 @@ func normalizeContainer(c corev1.Container, ref *corev1.Container, isMount bool,
 		}
 		env = append(env, normalizeEnvVar(e))
 	}
-	sort.Slice(env, func(i, j int) bool { return env[i].Name < env[j].Name })
 	cp.Env = env
 
 	var mounts []corev1.VolumeMount
@@ -408,6 +408,11 @@ func normalizeContainer(c corev1.Container, ref *corev1.Container, isMount bool,
 		}
 		if !isMount && strings.HasPrefix(vm.Name, "kube-api-access-") {
 			continue
+		}
+		if isMount {
+			if newName, ok := volRename[vm.Name]; ok {
+				vm.Name = newName
+			}
 		}
 		if vm.MountPropagation != nil && *vm.MountPropagation == corev1.MountPropagationNone {
 			vm.MountPropagation = nil
@@ -462,7 +467,7 @@ var runtimeAnnotationPrefixes = []string{
 	"flannel.alpha.coreos.com/",
 }
 
-// isInternalRuntimeAnnotation strips CSI identity/ref annotations and K8s/CNI
+// isInternalRuntimeAnnotation strips CSI identity annotations and K8s/CNI
 // runtime annotations while preserving user annotations as well as
 // juicefs-delete-delay and juicefs-clean-cache.
 func isInternalRuntimeAnnotation(k string) bool {
@@ -471,10 +476,6 @@ func isInternalRuntimeAnnotation(k string) bool {
 		common.UniqueId,
 		common.JuicefsMountShareMode,
 		common.JfsUpgradeProcess:
-		return true
-	}
-	// Mount target reference annotations: "juicefs-<64-char hash>"
-	if strings.HasPrefix(k, "juicefs-") && len(k) > 32 {
 		return true
 	}
 	for _, prefix := range runtimeAnnotationPrefixes {
@@ -578,13 +579,26 @@ func normalizePodForDiff(pod, refPod *corev1.Pod, secretName, uniqueId string) *
 		}
 	}
 
-	// Normalize Volumes (keeping cachedir-*, hostpath-*, and user volumes).
+	// Remap CSI-generated "config-1", "config-2"... volumes to deterministic
+	// "config-<secretName>" names so multiple configs never cause map-order diffs.
+	volRename := make(map[string]string)
+	for _, v := range spec.Volumes {
+		if isAutoConfigVolumeName(v.Name) && v.Secret != nil && v.Secret.SecretName != "" {
+			volRename[v.Name] = "config-" + v.Secret.SecretName
+		}
+	}
+
+	// Normalize Volumes (keeping cachedir-*, hostpath-*, config-*, and user volumes).
 	var volumes []corev1.Volume
 	for _, v := range spec.Volumes {
 		if isInternalPlumbingVolume(v.Name) {
 			continue
 		}
-		volumes = append(volumes, normalizeVolume(v, refVols[v.Name]))
+		nv := normalizeVolume(v, refVols[v.Name])
+		if newName, ok := volRename[nv.Name]; ok {
+			nv.Name = newName
+		}
+		volumes = append(volumes, nv)
 	}
 	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Name < volumes[j].Name })
 	spec.Volumes = volumes
@@ -592,17 +606,14 @@ func normalizePodForDiff(pod, refPod *corev1.Pod, secretName, uniqueId string) *
 	// Normalize Containers.
 	for i := range spec.Containers {
 		isMount := spec.Containers[i].Name == common.MountContainerName || len(spec.Containers) == 1
-		spec.Containers[i] = normalizeContainer(spec.Containers[i], refContainers[spec.Containers[i].Name], isMount, secretName, uniqueId)
+		spec.Containers[i] = normalizeContainer(spec.Containers[i], refContainers[spec.Containers[i].Name], isMount, secretName, uniqueId, volRename)
 	}
 
 	// Normalize InitContainers.
 	if len(spec.InitContainers) > 0 {
 		for i := range spec.InitContainers {
-			spec.InitContainers[i] = normalizeContainer(spec.InitContainers[i], refInitContainers[spec.InitContainers[i].Name], false, secretName, uniqueId)
+			spec.InitContainers[i] = normalizeContainer(spec.InitContainers[i], refInitContainers[spec.InitContainers[i].Name], false, secretName, uniqueId, nil)
 		}
-		sort.Slice(spec.InitContainers, func(i, j int) bool {
-			return spec.InitContainers[i].Name < spec.InitContainers[j].Name
-		})
 	} else {
 		spec.InitContainers = nil
 	}
@@ -619,7 +630,7 @@ func normalizePodForDiff(pod, refPod *corev1.Pod, secretName, uniqueId string) *
 
 	annotations := make(map[string]string)
 	for k, v := range pod.Annotations {
-		if !isInternalRuntimeAnnotation(k) {
+		if !isInternalRuntimeAnnotation(k) && k != util.GetReferenceKey(v) {
 			annotations[k] = v
 		}
 	}
@@ -646,12 +657,25 @@ func mapsEqual(a, b map[string]string) bool {
 	return true
 }
 
-func cloneStringMap(m map[string]string) map[string]string {
-	if len(m) == 0 {
+func isInternalMountSecretKey(k string) bool {
+	return k == "jfsSettings" || k == "check_mount.sh" || k == "initconfig"
+}
+
+func extractDiffSecretData(secret *corev1.Secret) map[string]string {
+	if secret == nil {
 		return nil
 	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
+	out := make(map[string]string, len(secret.Data)+len(secret.StringData))
+	for k, v := range secret.Data {
+		if isInternalMountSecretKey(k) {
+			continue
+		}
+		out[k] = string(v)
+	}
+	for k, v := range secret.StringData {
+		if isInternalMountSecretKey(k) {
+			continue
+		}
 		out[k] = v
 	}
 	return out
@@ -685,9 +709,9 @@ func maskSecretMapDiff(oldMap, newMap map[string]string) (map[string]string, map
 }
 
 // buildMountPodDiff normalizes both the running pod and the forward-generated
-// target pod directly on corev1.PodSpec, and surfaces masked secret diffs when
-// the volume's customer secret changed.
-func buildMountPodDiff(runningPod, targetPod *corev1.Pod, oldSetting, newSetting *config.JfsSetting, needUpgrade bool) MountPodDiffResponse {
+// target pod directly on corev1.PodSpec, and compares the running mount secret
+// against the forward-generated target secret (with all values masked).
+func buildMountPodDiff(runningPod, targetPod *corev1.Pod, runningSecret, targetSecret *corev1.Secret, newSetting *config.JfsSetting, needUpgrade bool) MountPodDiffResponse {
 	secretName := ""
 	uniqueId := ""
 	if newSetting != nil {
@@ -698,58 +722,14 @@ func buildMountPodDiff(runningPod, targetPod *corev1.Pod, oldSetting, newSetting
 		uniqueId = runningPod.Annotations[common.UniqueId]
 	}
 
-	// Preserve CSI Node's configured priorityClassName from the setting so a
-	// non-default --mount-priority-name does not produce a false diff.
-	if targetPod != nil && newSetting != nil && newSetting.Attr != nil && newSetting.Attr.JFSMountPriorityName != "" {
-		targetPod = targetPod.DeepCopy()
-		targetPod.Spec.PriorityClassName = newSetting.Attr.JFSMountPriorityName
-	}
-
 	cur := normalizePodForDiff(runningPod, targetPod, secretName, uniqueId)
-	tgt := normalizePodForDiff(targetPod, runningPod, secretName, uniqueId)
+	tgt := normalizePodForDiff(targetPod, nil, secretName, uniqueId)
 
-	// Surface secret credential / envs / configs changes (masked) when comparing
-	// against an intact previous setting.
-	if cur != nil && tgt != nil && oldSetting != nil && newSetting != nil {
-		curSec := &SecretDiffView{}
-		tgtSec := &SecretDiffView{}
-		hasSecDiff := false
-
-		if !mapsEqual(oldSetting.Envs, newSetting.Envs) {
-			curSec.Envs, tgtSec.Envs = maskSecretMapDiff(oldSetting.Envs, newSetting.Envs)
-			hasSecDiff = true
-		}
-		if !mapsEqual(oldSetting.Configs, newSetting.Configs) {
-			curSec.Configs = cloneStringMap(oldSetting.Configs)
-			tgtSec.Configs = cloneStringMap(newSetting.Configs)
-			hasSecDiff = true
-		}
-		applySecretDiff := func(oldVal, newVal string, setCur, setTgt func(string)) {
-			if oldVal == newVal {
-				return
-			}
-			hasSecDiff = true
-			if oldVal != "" {
-				setCur("***")
-			}
-			if newVal != "" {
-				if oldVal != "" {
-					setTgt("****")
-				} else {
-					setTgt("***")
-				}
-			}
-		}
-		applySecretDiff(oldSetting.Token, newSetting.Token, func(v string) { curSec.Token = v }, func(v string) { tgtSec.Token = v })
-		applySecretDiff(oldSetting.SecretKey, newSetting.SecretKey, func(v string) { curSec.SecretKey = v }, func(v string) { tgtSec.SecretKey = v })
-		applySecretDiff(oldSetting.SecretKey2, newSetting.SecretKey2, func(v string) { curSec.SecretKey2 = v }, func(v string) { tgtSec.SecretKey2 = v })
-		applySecretDiff(oldSetting.Passphrase, newSetting.Passphrase, func(v string) { curSec.Passphrase = v }, func(v string) { tgtSec.Passphrase = v })
-		applySecretDiff(oldSetting.EncryptRsaKey, newSetting.EncryptRsaKey, func(v string) { curSec.EncryptRsaKey = v }, func(v string) { tgtSec.EncryptRsaKey = v })
-		applySecretDiff(oldSetting.MetaUrl, newSetting.MetaUrl, func(v string) { curSec.MetaUrl = v }, func(v string) { tgtSec.MetaUrl = v })
-
-		if hasSecDiff {
-			cur.Secret = curSec
-			tgt.Secret = tgtSec
+	if cur != nil && tgt != nil && runningSecret != nil && targetSecret != nil {
+		curData := extractDiffSecretData(runningSecret)
+		tgtData := extractDiffSecretData(targetSecret)
+		if !mapsEqual(curData, tgtData) {
+			cur.Secret, tgt.Secret = maskSecretMapDiff(curData, tgtData)
 		}
 	}
 
