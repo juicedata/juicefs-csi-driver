@@ -46,7 +46,7 @@ const DebugModal: React.FC<{
   const [profileSec, setProfileSec] = useState(30)
   const [traceSec, setTraceSec] = useState(5)
   const [statsSec, setStatsSec] = useState(5)
-  const [state, actions] = useDownloadPodDebugFiles(namespace, name)
+  const [state, actions] = useDownloadPodDebugFiles(namespace, name, container)
 
   useWebsocket(
     `/api/v1/ws/pod/${namespace}/${name}/${container}/debug`,

@@ -618,6 +618,15 @@ export function isMountPod(pod: Pod): boolean {
   )
 }
 
+export function isCacheGroupWorkerPod(pod: RawPod): boolean {
+  return (
+    pod.metadata?.labels?.['app.kubernetes.io/name'] ===
+      'juicefs-cache-group-worker' &&
+    pod.metadata?.labels?.['app.kubernetes.io/managed-by'] ===
+      'juicefs-operator'
+  )
+}
+
 export function isMountContainer(container: ContainerStatus): boolean {
   return container.name?.startsWith('jfs-mount')
 }
@@ -632,8 +641,20 @@ export function isSysPod(pod: Pod): boolean {
   )
 }
 
+export function extractImageTag(image: string): string {
+  if (!image) {
+    return ''
+  }
+  const withoutDigest = image.split('@')[0]
+  const lastSlash = withoutDigest.lastIndexOf('/')
+  const nameAndTag =
+    lastSlash >= 0 ? withoutDigest.slice(lastSlash + 1) : withoutDigest
+  const colonIdx = nameAndTag.indexOf(':')
+  return colonIdx >= 0 ? nameAndTag.slice(colonIdx + 1) : ''
+}
+
 export function isCEImage(image: string): boolean {
-  const tag = image.split(':')[1]
+  const tag = extractImageTag(image)
   if (!tag) {
     return false
   }
@@ -641,7 +662,7 @@ export function isCEImage(image: string): boolean {
 }
 
 export function isEEImage(image: string): boolean {
-  const tag = image.split(':')[1]
+  const tag = extractImageTag(image)
   if (!tag) {
     return false
   }
@@ -666,6 +687,9 @@ export function supportBinarySmoothUpgrade(
   pod: RawPod,
   image: string,
 ): boolean {
+  if (!isMountPod(pod)) {
+    return false
+  }
   if (pod.metadata?.labels?.['done.sidecar.juicefs.com/inject']) {
     return false
   }
@@ -684,7 +708,7 @@ export function supportBinarySmoothUpgrade(
 
 // image is the image name with tag, e.g. 'juicedata/mount:ce-v1.1.0'
 export function supportDebug(image: string): boolean {
-  const version = image.split(':')[1]
+  const version = extractImageTag(image)
   if (!version) {
     return false
   }

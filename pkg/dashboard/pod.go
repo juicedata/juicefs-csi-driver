@@ -18,6 +18,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/services/pods"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/utils"
+	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/grace"
 	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
 )
@@ -454,9 +456,20 @@ func (api *API) statsPod() gin.HandlerFunc {
 
 func (api *API) downloadDebugFile() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		pod, ok := podFromContext(c)
+		if !ok {
+			return
+		}
 		namespace := c.Param("namespace")
 		name := c.Param("name")
-		container := common.MountContainerName
+		container := c.Query("container")
+		if container == "" {
+			container = common.MountContainerName
+		}
+		if !runningContainer(pod, container) {
+			c.String(404, "container %s not found", container)
+			return
+		}
 		c.Header("Content-Disposition", "attachment; filename="+namespace+"_"+name+"_"+"debug.zip")
 		if err := api.podSvc.DownloadDebugFile(c, namespace, name, container); err != nil {
 			podLog.Error(err, "Failed to download debug file")
@@ -570,7 +583,12 @@ func (api *API) downloadDebugInfo() gin.HandlerFunc {
 
 func (api *API) smoothUpgrade() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if _, ok := podFromContext(c); !ok {
+		pod, ok := podFromContext(c)
+		if !ok {
+			return
+		}
+		if !utils.IsMountPod(pod) {
+			c.String(400, "pod %s is not a mount pod", pod.Name)
 			return
 		}
 		websocket.Handler(func(ws *websocket.Conn) {
@@ -622,5 +640,85 @@ func (api *API) smoothUpgrade() gin.HandlerFunc {
 				return
 			}
 		}).ServeHTTP(c.Writer, c.Request)
+	}
+}
+
+func (api *API) validateDebugMountPod(c *gin.Context) (*corev1.Pod, string, bool) {
+	pod, container, ok := podContainerFromContext(c)
+	if !ok {
+		return nil, "", false
+	}
+	isMountPod := pod.Labels[common.PodTypeKey] == common.PodTypeValue &&
+		(api.sysNamespace == "" || pod.Namespace == api.sysNamespace)
+	isCgWorker := grace.IsCacheGroupWorkerPod(pod)
+	if !isMountPod && !isCgWorker {
+		c.String(400, "debug mount options are only allowed on JuiceFS mount pods and CacheGroup worker pods")
+		return nil, "", false
+	}
+	if !runningContainer(pod, container) {
+		c.String(400, "container %s is not a running mount container", container)
+		return nil, "", false
+	}
+	if api.client != nil {
+		livePod, err := api.client.GetPod(c.Request.Context(), pod.Name, pod.Namespace)
+		if err != nil {
+			if k8serrors.IsNotFound(err) {
+				c.String(404, "not found")
+			} else {
+				c.String(500, "get pod error %v", err)
+			}
+			return nil, "", false
+		}
+		pod = livePod
+	}
+	return pod, container, true
+}
+
+func writeMountOptionsError(c *gin.Context, err error) {
+	var valErr *grace.MountOptionsValidationError
+	if errors.As(err, &valErr) {
+		c.String(400, "%s", valErr.Error())
+		return
+	}
+	var conflictErr *grace.MountOptionsConflictError
+	if errors.As(err, &conflictErr) {
+		c.String(409, "%s", conflictErr.Error())
+		return
+	}
+	c.String(500, "%v", err)
+}
+
+func (api *API) getPodMountOptions() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		pod, container, ok := api.validateDebugMountPod(c)
+		if !ok {
+			return
+		}
+		state, err := api.podSvc.GetMountOptions(c.Request.Context(), pod, container)
+		if err != nil {
+			writeMountOptionsError(c, err)
+			return
+		}
+		c.IndentedJSON(200, state)
+	}
+}
+
+func (api *API) applyPodMountOptions() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		pod, container, ok := api.validateDebugMountPod(c)
+		if !ok {
+			return
+		}
+		var req grace.ApplyMountOptionsRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.String(400, "invalid request body: %v", err)
+			return
+		}
+		result, err := api.podSvc.ApplyMountOptions(c.Request.Context(), pod, container, req)
+		if err != nil {
+			writeMountOptionsError(c, err)
+			return
+		}
+		c.IndentedJSON(200, result)
 	}
 }

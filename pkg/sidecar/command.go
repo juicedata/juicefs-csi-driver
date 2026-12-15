@@ -9,6 +9,16 @@ import (
 // ParseRenderedMountCommand extracts the last simple command rendered by the
 // sidecar builder and returns its argv without the leading shell exec builtin.
 func ParseRenderedMountCommand(script string) ([]string, error) {
+	return parseMountCommand(script, true)
+}
+
+// ParseMountCommand extracts the last simple mount command from a container
+// startup script and returns its argv, stripping an optional leading shell exec builtin.
+func ParseMountCommand(script string) ([]string, error) {
+	return parseMountCommand(script, false)
+}
+
+func parseMountCommand(script string, requireExec bool) ([]string, error) {
 	var command string
 	for _, line := range strings.Split(script, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
@@ -23,10 +33,14 @@ func ParseRenderedMountCommand(script string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(argv) == 0 || argv[0] != "exec" {
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("mount command is empty")
+	}
+	if argv[0] == "exec" {
+		argv = argv[1:]
+	} else if requireExec {
 		return nil, fmt.Errorf("mount command must start with exec")
 	}
-	argv = argv[1:]
 	if len(argv) < 3 {
 		return nil, fmt.Errorf("too few restart mount args")
 	}
