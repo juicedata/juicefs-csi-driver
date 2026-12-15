@@ -48,15 +48,24 @@ type NormalizedMountPod struct {
 }
 
 func defaultPullPolicyForImage(image string) corev1.PullPolicy {
-	if image == "" || strings.Contains(image, "@") {
+	if image == "" {
 		return corev1.PullIfNotPresent
 	}
-	namePart := image
-	if lastSlash := strings.LastIndexByte(image, '/'); lastSlash >= 0 {
-		namePart = image[lastSlash+1:]
+	ref := image
+	hasDigest := false
+	if at := strings.IndexByte(ref, '@'); at >= 0 {
+		hasDigest = true
+		ref = ref[:at]
+	}
+	namePart := ref
+	if lastSlash := strings.LastIndexByte(ref, '/'); lastSlash >= 0 {
+		namePart = ref[lastSlash+1:]
 	}
 	colon := strings.LastIndexByte(namePart, ':')
 	if colon < 0 {
+		if hasDigest {
+			return corev1.PullIfNotPresent
+		}
 		return corev1.PullAlways
 	}
 	tag := namePart[colon+1:]
@@ -282,12 +291,19 @@ func isDefaultUmountLifecycle(lc *corev1.Lifecycle) bool {
 		return false
 	}
 	cmd := lc.PreStop.Exec.Command
-	return len(cmd) == 4 &&
-		cmd[0] == "sh" &&
-		cmd[1] == "-c" &&
-		cmd[2] == "+e" &&
-		strings.Contains(cmd[3], "umount ") &&
-		strings.Contains(cmd[3], "rmdir ")
+	if len(cmd) != 4 || cmd[0] != "sh" || cmd[1] != "-c" || cmd[2] != "+e" {
+		return false
+	}
+	script := cmd[3]
+	if !strings.HasPrefix(script, "umount ") || !strings.HasSuffix(script, "; exit 0") {
+		return false
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(script, "umount "), "; exit 0")
+	left, right, ok := strings.Cut(inner, " -l; rmdir ")
+	if !ok || left == "" || left != right || strings.ContainsAny(left, " \t\r\n;") {
+		return false
+	}
+	return true
 }
 
 func normalizeProbe(p *corev1.Probe) *corev1.Probe {
@@ -326,6 +342,14 @@ func normalizeEnvVar(e corev1.EnvVar) corev1.EnvVar {
 	return cp
 }
 
+func normalizeDownwardAPIVolumeFiles(items []corev1.DownwardAPIVolumeFile) {
+	for i := range items {
+		if items[i].FieldRef != nil && items[i].FieldRef.APIVersion == "v1" {
+			items[i].FieldRef.APIVersion = ""
+		}
+	}
+}
+
 func normalizeVolume(v corev1.Volume, refVol *corev1.Volume) corev1.Volume {
 	cp := *v.DeepCopy()
 	if cp.Secret != nil && cp.Secret.DefaultMode != nil && *cp.Secret.DefaultMode == corev1.SecretVolumeSourceDefaultMode {
@@ -334,11 +358,21 @@ func normalizeVolume(v corev1.Volume, refVol *corev1.Volume) corev1.Volume {
 	if cp.ConfigMap != nil && cp.ConfigMap.DefaultMode != nil && *cp.ConfigMap.DefaultMode == corev1.ConfigMapVolumeSourceDefaultMode {
 		cp.ConfigMap.DefaultMode = nil
 	}
-	if cp.Projected != nil && cp.Projected.DefaultMode != nil && *cp.Projected.DefaultMode == corev1.ProjectedVolumeSourceDefaultMode {
-		cp.Projected.DefaultMode = nil
+	if cp.Projected != nil {
+		if cp.Projected.DefaultMode != nil && *cp.Projected.DefaultMode == corev1.ProjectedVolumeSourceDefaultMode {
+			cp.Projected.DefaultMode = nil
+		}
+		for i := range cp.Projected.Sources {
+			if cp.Projected.Sources[i].DownwardAPI != nil {
+				normalizeDownwardAPIVolumeFiles(cp.Projected.Sources[i].DownwardAPI.Items)
+			}
+		}
 	}
-	if cp.DownwardAPI != nil && cp.DownwardAPI.DefaultMode != nil && *cp.DownwardAPI.DefaultMode == corev1.DownwardAPIVolumeSourceDefaultMode {
-		cp.DownwardAPI.DefaultMode = nil
+	if cp.DownwardAPI != nil {
+		if cp.DownwardAPI.DefaultMode != nil && *cp.DownwardAPI.DefaultMode == corev1.DownwardAPIVolumeSourceDefaultMode {
+			cp.DownwardAPI.DefaultMode = nil
+		}
+		normalizeDownwardAPIVolumeFiles(cp.DownwardAPI.Items)
 	}
 	if cp.HostPath != nil && cp.HostPath.Type != nil && *cp.HostPath.Type == corev1.HostPathUnset {
 		cp.HostPath.Type = nil
@@ -357,6 +391,9 @@ func normalizeVolume(v corev1.Volume, refVol *corev1.Volume) corev1.Volume {
 			if len(tpl.Annotations) == 0 {
 				tpl.Annotations = nil
 			}
+		}
+		if tpl.Spec.VolumeMode != nil && *tpl.Spec.VolumeMode == corev1.PersistentVolumeFilesystem {
+			tpl.Spec.VolumeMode = nil
 		}
 		if refVol != nil && refVol.Ephemeral != nil && refVol.Ephemeral.VolumeClaimTemplate != nil {
 			tpl.Spec.Resources.Requests = alignResourceList(
@@ -416,7 +453,8 @@ func normalizeContainer(c corev1.Container, ref *corev1.Container, isMount bool,
 		cp.Command = normalizeMountCommand(cp.Command)
 	}
 
-	var env []corev1.EnvVar
+	var secretEnvs []corev1.EnvVar
+	var userEnvs []corev1.EnvVar
 	for _, e := range cp.Env {
 		if isMount {
 			if _, internal := config.CSISetEnvMap[e.Name]; internal {
@@ -424,12 +462,25 @@ func normalizeContainer(c corev1.Container, ref *corev1.Container, isMount bool,
 			}
 			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil &&
 				isMountSecretRef(e.ValueFrom.SecretKeyRef.Name, secretName, uniqueId) {
+				ne := normalizeEnvVar(e)
+				ne.ValueFrom.SecretKeyRef.Name = "<mount-secret>"
+				secretEnvs = append(secretEnvs, ne)
 				continue
 			}
 		}
-		env = append(env, normalizeEnvVar(e))
+		userEnvs = append(userEnvs, normalizeEnvVar(e))
 	}
-	cp.Env = env
+	sort.Slice(secretEnvs, func(i, j int) bool {
+		if secretEnvs[i].Name != secretEnvs[j].Name {
+			return secretEnvs[i].Name < secretEnvs[j].Name
+		}
+		return secretEnvs[i].ValueFrom.SecretKeyRef.Key < secretEnvs[j].ValueFrom.SecretKeyRef.Key
+	})
+	if len(secretEnvs) > 0 || len(userEnvs) > 0 {
+		cp.Env = append(secretEnvs, userEnvs...)
+	} else {
+		cp.Env = nil
+	}
 
 	var mounts []corev1.VolumeMount
 	for _, vm := range cp.VolumeMounts {
@@ -767,11 +818,14 @@ func buildMountPodDiff(runningPod, targetPod *corev1.Pod, runningSecret, targetS
 	cur := normalizePodForDiff(runningPod, targetPod, secretName, uniqueId)
 	tgt := normalizePodForDiff(targetPod, nil, secretName, uniqueId)
 
-	if cur != nil && tgt != nil && runningSecret != nil && targetSecret != nil {
-		curData := extractDiffSecretData(runningSecret)
-		tgtData := extractDiffSecretData(targetSecret)
-		if !mapsEqual(curData, tgtData) {
-			cur.Secret, tgt.Secret = maskSecretMapDiff(curData, tgtData)
+	if cur != nil && tgt != nil {
+		redactMountPodCommands(cur, tgt)
+		if runningSecret != nil && targetSecret != nil {
+			curData := extractDiffSecretData(runningSecret)
+			tgtData := extractDiffSecretData(targetSecret)
+			if !mapsEqual(curData, tgtData) {
+				cur.Secret, tgt.Secret = maskSecretMapDiff(curData, tgtData)
+			}
 		}
 	}
 
@@ -779,5 +833,120 @@ func buildMountPodDiff(runningPod, targetPod *corev1.Pod, runningSecret, targetS
 		NeedUpgrade: needUpgrade,
 		Current:     cur,
 		Target:      tgt,
+	}
+}
+
+var sensitiveCmdFlags = map[string]struct{}{
+	"token":         {},
+	"secret-key":    {},
+	"secret-key2":   {},
+	"secretkey":     {},
+	"secretkey2":    {},
+	"passphrase":    {},
+	"password":      {},
+	"session-token": {},
+}
+
+func isEnvPlaceholder(val string) bool {
+	return (strings.HasPrefix(val, "${") && strings.HasSuffix(val, "}")) ||
+		(strings.HasPrefix(val, "$") && !strings.HasPrefix(val, "$'") && len(val) > 1)
+}
+
+func redactSensitiveFlagsInLine(line string, refVals map[string]string, collectOnly bool) string {
+	var b strings.Builder
+	i := 0
+	for i < len(line) {
+		idx := strings.Index(line[i:], "--")
+		if idx < 0 {
+			b.WriteString(line[i:])
+			break
+		}
+		flagStart := i + idx
+		// Ensure "--" starts a token (at start of line or after whitespace).
+		if flagStart > 0 && line[flagStart-1] != ' ' && line[flagStart-1] != '\t' {
+			b.WriteString(line[i : flagStart+2])
+			i = flagStart + 2
+			continue
+		}
+		rest := line[flagStart+2:]
+		eq := strings.IndexByte(rest, '=')
+		ws := strings.IndexAny(rest, " \t\r\n")
+		if eq <= 0 || (ws >= 0 && ws < eq) {
+			b.WriteString(line[i : flagStart+2])
+			i = flagStart + 2
+			continue
+		}
+		flagName := rest[:eq]
+		if _, sensitive := sensitiveCmdFlags[flagName]; !sensitive {
+			b.WriteString(line[i : flagStart+2+eq+1])
+			i = flagStart + 2 + eq + 1
+			continue
+		}
+		valStart := flagStart + 2 + eq + 1
+		tok, rawLen := extractShellToken(line[valStart:])
+		if rawLen == 0 || isEnvPlaceholder(tok) {
+			b.WriteString(line[i : valStart+rawLen])
+			i = valStart + rawLen
+			continue
+		}
+		b.WriteString(line[i:valStart])
+		if collectOnly {
+			refVals[flagName] = tok
+			b.WriteString("***")
+		} else {
+			if ref, ok := refVals[flagName]; ok && ref != tok {
+				b.WriteString("****")
+			} else {
+				b.WriteString("***")
+			}
+		}
+		i = valStart + rawLen
+	}
+	return b.String()
+}
+
+func redactMountPodCommands(cur, tgt *NormalizedMountPod) {
+	if cur == nil && tgt == nil {
+		return
+	}
+	refByContainer := make(map[string]map[string]string)
+	if cur != nil {
+		for i := range cur.Spec.Containers {
+			c := &cur.Spec.Containers[i]
+			isMount := c.Name == common.MountContainerName || len(cur.Spec.Containers) == 1
+			if !isMount || len(c.Command) == 0 {
+				continue
+			}
+			refVals := make(map[string]string)
+			cIdx := len(c.Command) - 1
+			cLines := strings.Split(c.Command[cIdx], "\n")
+			for li := range cLines {
+				cLines[li] = redactSensitiveFlagsInLine(cLines[li], refVals, true)
+			}
+			newCurCmd := make([]string, len(c.Command))
+			copy(newCurCmd, c.Command)
+			newCurCmd[cIdx] = strings.Join(cLines, "\n")
+			c.Command = newCurCmd
+			refByContainer[c.Name] = refVals
+		}
+	}
+	if tgt != nil {
+		for i := range tgt.Spec.Containers {
+			tc := &tgt.Spec.Containers[i]
+			isMount := tc.Name == common.MountContainerName || len(tgt.Spec.Containers) == 1
+			if !isMount || len(tc.Command) == 0 {
+				continue
+			}
+			refVals := refByContainer[tc.Name]
+			tIdx := len(tc.Command) - 1
+			tLines := strings.Split(tc.Command[tIdx], "\n")
+			for li := range tLines {
+				tLines[li] = redactSensitiveFlagsInLine(tLines[li], refVals, false)
+			}
+			newTgtCmd := make([]string, len(tc.Command))
+			copy(newTgtCmd, tc.Command)
+			newTgtCmd[tIdx] = strings.Join(tLines, "\n")
+			tc.Command = newTgtCmd
+		}
 	}
 }

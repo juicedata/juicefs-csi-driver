@@ -176,7 +176,11 @@ const PodUpgradeTable: React.FC<{
       render: (_, podDiff) => {
         const isSuccess = diffStatus.get(podDiff.statusKey) === 'success'
         if (upgradeType === 'sidecar') {
-          return isSuccess ? (
+          const hasSidecarDiff = Boolean(
+            sidecarDiffs?.diffs?.[podDiff.statusKey],
+          )
+          const disabled = isSuccess || (!sidecarDiffsLoading && !hasSidecarDiff)
+          return disabled ? (
             <Button disabled={true} icon={<DiffIcon />} />
           ) : (
             <Tooltip title={<FormattedMessage id="clickToViewDetail" />}>
