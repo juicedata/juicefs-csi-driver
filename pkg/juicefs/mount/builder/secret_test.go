@@ -49,6 +49,23 @@ func TestBaseBuilder_GetEnvKey(t *testing.T) {
 				"metaurl", "secretkey", "secretkey2", "token", "passphrase", "a",
 			},
 		},
+		{
+			name: "with initconfig",
+			fields: fields{
+				jfsSetting: &config.JfsSetting{
+					InitConfig:    "{\"name\":\"test\"}",
+					SecretKey:     "test_secret",
+					SecretKey2:    "test_secret2",
+					Token:         "test_token",
+					Passphrase:    "test_passphrase",
+					FormatOptions: "session-token=xxx",
+					Envs:          map[string]string{"a": "b"},
+				},
+			},
+			want: []string{
+				"a",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
