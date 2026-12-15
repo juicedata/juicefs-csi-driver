@@ -123,20 +123,22 @@ func (r *BaseBuilder) GetEnvKey() []string {
 	if r.jfsSetting.MetaUrl != "" {
 		keys = append(keys, "metaurl")
 	}
-	if r.jfsSetting.SecretKey != "" {
-		keys = append(keys, "secretkey")
-	}
-	if r.jfsSetting.SecretKey2 != "" {
-		keys = append(keys, "secretkey2")
-	}
-	if r.jfsSetting.Token != "" {
-		keys = append(keys, "token")
-	}
-	if r.jfsSetting.Passphrase != "" {
-		keys = append(keys, "passphrase")
-	}
-	if strings.Contains(r.jfsSetting.FormatOptions, "session-token") {
-		keys = append(keys, "session-token")
+	if r.jfsSetting.InitConfig == "" {
+		if r.jfsSetting.SecretKey != "" {
+			keys = append(keys, "secretkey")
+		}
+		if r.jfsSetting.SecretKey2 != "" {
+			keys = append(keys, "secretkey2")
+		}
+		if r.jfsSetting.Token != "" {
+			keys = append(keys, "token")
+		}
+		if r.jfsSetting.Passphrase != "" {
+			keys = append(keys, "passphrase")
+		}
+		if strings.Contains(r.jfsSetting.FormatOptions, "session-token") {
+			keys = append(keys, "session-token")
+		}
 	}
 
 	for k := range r.jfsSetting.Envs {
