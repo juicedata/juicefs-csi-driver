@@ -41,7 +41,7 @@ const UpgradeModal: React.FC<{
 }> = memo(({ namespace, name, recreate, children }) => {
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [isDiffOpen, setIsDiffOpen] = useState(false)
-  const { data: newImage } = useMountPodImage(true, namespace, name)
+  const { data: newImage } = useMountPodImage(isModalOpen, namespace, name)
   const [data, setData] = useState<string>('')
   const [start, setStart] = useState(false)
   const [hasSucceeded, setHasSucceeded] = useState(false)

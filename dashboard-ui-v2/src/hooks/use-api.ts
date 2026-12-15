@@ -28,7 +28,7 @@ import useSWR from 'swr'
 
 import { AppPagingListArgs, SysPagingListArgs } from '@/types'
 import { Pod } from '@/types/k8s'
-import { apiFetchBlob, getBasePath } from '@/utils'
+import { apiFetch, apiFetchBlob, getBasePath } from '@/utils'
 
 const useWebSocket =
   typeof useWebSocketImport === 'function'
@@ -283,10 +283,17 @@ export function useDownloadPodDebugInfos(namespace?: string, name?: string) {
   })
 }
 
-export function useDownloadPodDebugFiles(namespace?: string, name?: string) {
+export function useDownloadPodDebugFiles(
+  namespace?: string,
+  name?: string,
+  container?: string,
+) {
   return useAsync(async () => {
+    const query = container
+      ? `?container=${encodeURIComponent(container)}`
+      : ''
     const blob = await apiFetchBlob(
-      `/api/v1/pod/${namespace}/${name}/downloadDebugFile`,
+      `/api/v1/pod/${namespace}/${name}/downloadDebugFile${query}`,
     )
     triggerBlobDownload(blob, `${namespace}-${name}-debug.zip`)
   })
@@ -294,4 +301,58 @@ export function useDownloadPodDebugFiles(namespace?: string, name?: string) {
 
 export function useNodes(enabled = true) {
   return useSWR<Node[]>(enabled ? '/api/v1/nodes' : null)
+}
+
+export interface MountOptionsState {
+  supported: boolean
+  reason?: string
+  supervisorVersion?: string
+  workerVersion?: string
+  supervisorPid?: number
+  workerPid?: number
+  mountPath?: string
+  baselineOptions: string[]
+  currentOptions: string[]
+  lockedKeys: string[]
+  modified: boolean
+}
+
+export interface ApplyMountOptionsResult {
+  state: MountOptionsState
+  logs: string[]
+}
+
+export function usePodMountOptions(
+  namespace?: string,
+  name?: string,
+  container?: string,
+  enabled: boolean = false,
+) {
+  return useSWR<MountOptionsState>(
+    enabled && namespace && name && container
+      ? `/api/v1/pod/${namespace}/${name}/mount-options/${container}`
+      : null,
+    (url: string) => apiFetch<MountOptionsState>(url),
+    {
+      revalidateOnFocus: false,
+    },
+  )
+}
+
+export async function applyPodMountOptions(
+  namespace: string,
+  name: string,
+  container: string,
+  payload: { options?: string[]; reset?: boolean },
+): Promise<ApplyMountOptionsResult> {
+  return apiFetch<ApplyMountOptionsResult>(
+    `/api/v1/pod/${namespace}/${name}/mount-options/${container}`,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    },
+  )
 }

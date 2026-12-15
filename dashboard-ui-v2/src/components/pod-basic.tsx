@@ -82,7 +82,8 @@ const PodBasic: React.FC<{
               ></Button>
             </Tooltip>
           )}
-          {!versionData?.disableGraceUpgrade &&
+          {isMountPod(pod) &&
+          !versionData?.disableGraceUpgrade &&
           supportPodSmoothUpgrade(image || '') &&
           supportPodSmoothUpgrade(data || '') ? (
             <UpgradeModal

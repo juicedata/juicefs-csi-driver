@@ -483,12 +483,17 @@ func (k *K8sClient) ExecuteInContainer(ctx context.Context, podName, namespace, 
 	}, scheme.ParameterCodec)
 
 	var sout, serr bytes.Buffer
-	config, err := rest.InClusterConfig()
-	if err != nil {
-		return "", "", err
+	config := k.RestConfig
+	if config == nil {
+		var err error
+		config, err = rest.InClusterConfig()
+		if err != nil {
+			return "", "", err
+		}
 	}
-	config.Timeout = timeout
-	err = execute(ctx, "POST", req.URL(), config, nil, &sout, &serr, tty)
+	copied := restclient.CopyConfig(config)
+	copied.Timeout = timeout
+	err = execute(ctx, "POST", req.URL(), copied, nil, &sout, &serr, tty)
 
 	return strings.TrimSpace(sout.String()), strings.TrimSpace(serr.String()), err
 }

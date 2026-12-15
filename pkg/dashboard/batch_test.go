@@ -34,6 +34,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/services/pods"
+	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/grace"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 )
 
@@ -217,6 +218,14 @@ func (m *SimpleMockPodService) StatsPod(c *gin.Context, namespace, name, contain
 
 func (m *SimpleMockPodService) DownloadDebugFile(c *gin.Context, namespace, name, container string) error {
 	return nil
+}
+
+func (m *SimpleMockPodService) GetMountOptions(ctx context.Context, pod *corev1.Pod, container string) (*grace.MountOptionsState, error) {
+	return &grace.MountOptionsState{}, nil
+}
+
+func (m *SimpleMockPodService) ApplyMountOptions(ctx context.Context, pod *corev1.Pod, container string, req grace.ApplyMountOptionsRequest) (*grace.ApplyMountOptionsResult, error) {
+	return &grace.ApplyMountOptionsResult{}, nil
 }
 
 // Test Sidecar with recreate method should fail

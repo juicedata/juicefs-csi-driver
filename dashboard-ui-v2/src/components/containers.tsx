@@ -39,6 +39,7 @@ import {
 import { DetailParams } from '@/types'
 import { Pod } from '@/types/k8s'
 import {
+  isCacheGroupWorkerPod,
   isMountContainer,
   isMountPod,
   supportBinarySmoothUpgrade,
@@ -167,7 +168,9 @@ const Containers: React.FC<{
                     )}
                   </XTermModal>
                 ) : null}
-                {isMountPod(pod) || isMountContainer(record) ? (
+                {isMountPod(pod) ||
+                isMountContainer(record) ||
+                isCacheGroupWorkerPod(pod) ? (
                   <>
                     <LogModal
                       namespace={namespace!}
@@ -236,7 +239,8 @@ const Containers: React.FC<{
                       )}
                     </StatsModal>
 
-                    {!versionData?.disableGraceUpgrade &&
+                    {isMountPod(pod) &&
+                    !versionData?.disableGraceUpgrade &&
                     supportBinarySmoothUpgrade(pod, c.image) ? (
                       <UpgradeModal
                         namespace={namespace!}
