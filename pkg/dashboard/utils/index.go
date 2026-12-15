@@ -51,18 +51,26 @@ func NewTimeIndexes[T k8sResource]() *TimeOrderedIndexes[T] {
 func (i *TimeOrderedIndexes[T]) Iterate(ctx context.Context, descend bool) <-chan types.NamespacedName {
 	ch := make(chan types.NamespacedName)
 	go func() {
+		defer close(ch)
 		i.RLock()
 		defer i.RUnlock()
 		if descend {
 			for e := i.list.Back(); e != nil && ctx.Err() == nil; e = e.Prev() {
-				ch <- e.Value.(types.NamespacedName)
+				select {
+				case ch <- e.Value.(types.NamespacedName):
+				case <-ctx.Done():
+					return
+				}
 			}
 		} else {
 			for e := i.list.Front(); e != nil && ctx.Err() == nil; e = e.Next() {
-				ch <- e.Value.(types.NamespacedName)
+				select {
+				case ch <- e.Value.(types.NamespacedName):
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
-		close(ch)
 	}()
 	return ch
 }

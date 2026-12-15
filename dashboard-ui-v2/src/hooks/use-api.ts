@@ -70,6 +70,7 @@ export function useSysAppPods(args: SysPagingListArgs) {
   const namespace = args.namespace || ''
   const name = args.name || ''
   const node = args.node || ''
+  const type = args.type || ''
   const pageSize = args.pageSize || 20
   const current = args.current || 1
   const continueToken = args.continue || ''
@@ -79,7 +80,7 @@ export function useSysAppPods(args: SysPagingListArgs) {
     total: number
     continue?: string
   }>(
-    `/api/v1/syspods?namespace=${namespace}&name=${name}&node=${node}&sortBy=${sortBy}&order=${order}&pageSize=${pageSize}&current=${current}&continue=${continueToken}`,
+    `/api/v1/syspods?namespace=${namespace}&name=${name}&node=${node}&type=${type}&sortBy=${sortBy}&order=${order}&pageSize=${pageSize}&current=${current}&continue=${continueToken}`,
   )
 }
 

@@ -15,7 +15,7 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { AlertTwoTone } from '@ant-design/icons'
+import { AlertTwoTone, ReloadOutlined } from '@ant-design/icons'
 import { PageContainer, ProColumns, ProTable } from '@ant-design/pro-components'
 import {
   Button,
@@ -183,7 +183,7 @@ const PVCList: React.FC<unknown> = () => {
       setSorter({ time: sorter.order || 'ascend' })
     }
   }
-  const { data, isLoading, mutate } = usePVCs({
+  const { data, isLoading, isValidating, mutate } = usePVCs({
     sort: sorter,
     pageSize: pagination.pageSize,
     current: pagination.current,
@@ -209,8 +209,14 @@ const PVCList: React.FC<unknown> = () => {
         toolbar={{ actions: [<StorageResourceActions key="create" kind="pvc" onSaved={async () => { await mutate() }} />] }}
         headerTitle={<FormattedMessage id="pvcTableName" />}
         rowKey={(record) => record.metadata?.uid || ''}
-        loading={isLoading}
+        loading={isLoading || isValidating}
         dataSource={data?.pvcs}
+        options={{
+          reload: () => {
+            void mutate()
+          },
+          reloadIcon: <ReloadOutlined spin={isValidating} />,
+        }}
         onChange={handleTableChange}
         search={{
           optionRender: false,

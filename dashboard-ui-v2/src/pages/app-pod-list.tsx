@@ -15,7 +15,7 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { AlertTwoTone } from '@ant-design/icons'
+import { AlertTwoTone, ReloadOutlined } from '@ant-design/icons'
 import { PageContainer, ProColumns, ProTable } from '@ant-design/pro-components'
 import {
   Button,
@@ -248,7 +248,7 @@ const PodList: React.FC = () => {
     setSorter({ [sortBy]: currentSorter.order })
   }
 
-  const { data, isLoading } = useAppPods({
+  const { data, isLoading, isValidating, mutate } = useAppPods({
     current: pagination.current,
     pageSize: pagination.pageSize,
     sort: sorter,
@@ -273,8 +273,14 @@ const PodList: React.FC = () => {
         headerTitle={<FormattedMessage id="appPodTableName" />}
         tooltip={<FormattedMessage id="appPodTableTip" />}
         columns={columns}
-        loading={isLoading}
+        loading={isLoading || isValidating}
         dataSource={data?.pods}
+        options={{
+          reload: () => {
+            void mutate()
+          },
+          reloadIcon: <ReloadOutlined spin={isValidating} />,
+        }}
         pagination={data?.total ? pagination : false}
         onChange={handleTableChange}
         search={{

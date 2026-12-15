@@ -20,12 +20,14 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -169,58 +171,198 @@ func (s *podService) ListAppPods(c *gin.Context) (*ListAppPodResult, error) {
 	return result, nil
 }
 
+func matchesSysPodType(pod *corev1.Pod, typeFilter string) bool {
+	podType := utils.SysPodType(pod)
+	if podType == "" {
+		return false
+	}
+	switch typeFilter {
+	case "mount", "csi", "operator":
+		return podType == typeFilter
+	default:
+		return true
+	}
+}
+
+func parseSysPodContinue(token string, selectorCount int) (int, string) {
+	if token == "" || selectorCount <= 1 {
+		return 0, token
+	}
+	idxStr, rest, ok := strings.Cut(token, ":")
+	if !ok {
+		return 0, token
+	}
+	idx, err := strconv.Atoi(idxStr)
+	if err != nil || idx < 0 || idx >= selectorCount {
+		return 0, token
+	}
+	return idx, rest
+}
+
+func encodeSysPodContinue(selectorCount, idx int, token string) string {
+	if selectorCount <= 1 {
+		return token
+	}
+	return fmt.Sprintf("%d:%s", idx, token)
+}
+
 func (s *podService) ListSysPods(c *gin.Context) (*ListSysPodResult, error) {
 	pageSize, err := strconv.ParseInt(c.Query("pageSize"), 10, 64)
-	if err != nil || pageSize == 0 {
+	if err != nil || pageSize <= 0 {
 		pageSize = 10
 	}
 	continueToken := c.Query("continue")
-
 	nameFilter := c.Query("name")
-	if nameFilter != "" {
-		pod := corev1.Pod{}
-		if err := s.client.Get(c, types.NamespacedName{Name: nameFilter, Namespace: s.sysNamespace}, &pod); err != nil {
-			return nil, client.IgnoreNotFound(err)
-		}
-		result := &ListSysPodResult{
-			Pods: []PodExtra{{Pod: &pod}},
-		}
-		return result, nil
+	typeFilter := c.Query("type")
+	namespaceFilter := c.Query("namespace")
+
+	listNamespace := s.sysNamespace
+	if namespaceFilter != "" {
+		listNamespace = namespaceFilter
+	} else if typeFilter != "mount" && typeFilter != "csi" {
+		// operator and operator-managed pods may run outside sysNamespace
+		listNamespace = ""
 	}
 
-	labelSelector := metav1.LabelSelector{
+	if nameFilter != "" {
+		if listNamespace != "" {
+			pod := corev1.Pod{}
+			if err := s.client.Get(c, types.NamespacedName{Name: nameFilter, Namespace: listNamespace}, &pod); err != nil {
+				return nil, client.IgnoreNotFound(err)
+			}
+			if !matchesSysPodType(&pod, typeFilter) {
+				return &ListSysPodResult{Pods: []PodExtra{}}, nil
+			}
+			return &ListSysPodResult{
+				Pods: []PodExtra{{Pod: &pod}},
+			}, nil
+		}
+		podLists := corev1.PodList{}
+		if err := s.client.List(c, &podLists, &client.ListOptions{
+			FieldSelector: fields.OneTermEqualSelector("metadata.name", nameFilter),
+		}); err != nil {
+			c.String(500, "list sys pods error %v", err)
+			return nil, err
+		}
+		pods := make([]PodExtra, 0, len(podLists.Items))
+		for idx := range podLists.Items {
+			pod := podLists.Items[idx]
+			if matchesSysPodType(&pod, typeFilter) {
+				pods = append(pods, PodExtra{Pod: &pod})
+			}
+		}
+		return &ListSysPodResult{Pods: pods}, nil
+	}
+
+	allSysPodNames := []string{
+		common.PodTypeValue,
+		"juicefs-cache-group-worker",
+		"juicefs-csi-driver",
+		"juicefs-operator",
+		"juicefs-cache-group-operator",
+	}
+	managedByOnlySelector := metav1.LabelSelector{
 		MatchExpressions: []metav1.LabelSelectorRequirement{
 			{
-				Key:      common.PodTypeKey,
+				Key:      "app.kubernetes.io/managed-by",
 				Operator: metav1.LabelSelectorOpIn,
-				Values:   []string{common.PodTypeValue, "juicefs-cache-group-worker", "juicefs-csi-driver"},
+				Values:   []string{"juicefs-operator", "juicefs-cache-group-operator"},
+			},
+			{
+				Key:      common.PodTypeKey,
+				Operator: metav1.LabelSelectorOpNotIn,
+				Values:   allSysPodNames,
 			},
 		},
 	}
 
-	selector, err := metav1.LabelSelectorAsSelector(&labelSelector)
-	if err != nil {
-		c.String(500, "convert label selector error %v", err)
-		return nil, err
+	var selectors []metav1.LabelSelector
+	switch typeFilter {
+	case "mount":
+		selectors = []metav1.LabelSelector{{
+			MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key:      common.PodTypeKey,
+				Operator: metav1.LabelSelectorOpIn,
+				Values:   []string{common.PodTypeValue},
+			}},
+		}}
+	case "csi":
+		selectors = []metav1.LabelSelector{{
+			MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key:      common.PodTypeKey,
+				Operator: metav1.LabelSelectorOpIn,
+				Values:   []string{"juicefs-csi-driver"},
+			}},
+		}}
+	case "operator":
+		selectors = []metav1.LabelSelector{
+			{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key:      common.PodTypeKey,
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   []string{"juicefs-operator", "juicefs-cache-group-operator", "juicefs-cache-group-worker"},
+				}},
+			},
+			managedByOnlySelector,
+		}
+	default:
+		selectors = []metav1.LabelSelector{
+			{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key:      common.PodTypeKey,
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   allSysPodNames,
+				}},
+			},
+			managedByOnlySelector,
+		}
 	}
 
-	podLists := corev1.PodList{}
-	if err := s.client.List(c, &podLists, &client.ListOptions{
-		LabelSelector: selector,
-		Namespace:     s.sysNamespace,
-		Limit:         pageSize,
-		Continue:      continueToken,
-	}); err != nil {
-		c.String(500, "list sys pods error %v", err)
-		return nil, err
-	}
-	pods := make([]PodExtra, 0, len(podLists.Items))
-	for _, pod := range podLists.Items {
-		pods = append(pods, PodExtra{Pod: &pod})
+	selIdx, k8sContinue := parseSysPodContinue(continueToken, len(selectors))
+	seen := map[types.NamespacedName]bool{}
+	pods := make([]PodExtra, 0)
+	nextContinue := ""
+	for selIdx < len(selectors) {
+		remaining := pageSize - int64(len(pods))
+		if remaining <= 0 {
+			nextContinue = encodeSysPodContinue(len(selectors), selIdx, k8sContinue)
+			break
+		}
+		selector, err := metav1.LabelSelectorAsSelector(&selectors[selIdx])
+		if err != nil {
+			c.String(500, "convert label selector error %v", err)
+			return nil, err
+		}
+		opts := &client.ListOptions{
+			LabelSelector: selector,
+			Namespace:     listNamespace,
+			Limit:         remaining,
+			Continue:      k8sContinue,
+		}
+		podLists := corev1.PodList{}
+		if err := s.client.List(c, &podLists, opts); err != nil {
+			c.String(500, "list sys pods error %v", err)
+			return nil, err
+		}
+		for idx := range podLists.Items {
+			pod := podLists.Items[idx]
+			key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			pods = append(pods, PodExtra{Pod: &pod})
+		}
+		if podLists.Continue != "" {
+			nextContinue = encodeSysPodContinue(len(selectors), selIdx, podLists.Continue)
+			break
+		}
+		selIdx++
+		k8sContinue = ""
 	}
 	result := &ListSysPodResult{
 		Pods:     pods,
-		Continue: podLists.Continue,
+		Continue: nextContinue,
 	}
 	return result, nil
 }
@@ -546,4 +688,32 @@ func findSidecarContainer(pod *corev1.Pod, name string) (*corev1.Container, erro
 		}
 	}
 	return nil, fmt.Errorf("container %s not found", name)
+}
+
+// ListAllAppPods lists app pods by the labels the CSI driver sets (mount pod
+// mode) or the webhook sets (sidecar mode). Pods that only mount a JuiceFS PVC
+// are not found this way; listing every pod in the cluster from the API
+// server to find them would be too expensive without the manager cache.
+func (s *podService) ListAllAppPods(ctx context.Context) ([]corev1.Pod, error) {
+	seen := map[types.NamespacedName]bool{}
+	var pods []corev1.Pod
+	for _, key := range []string{common.UniqueId, common.InjectSidecarDone} {
+		req, err := labels.NewRequirement(key, selection.Exists, nil)
+		if err != nil {
+			return nil, err
+		}
+		list := corev1.PodList{}
+		if err := s.client.List(ctx, &list, &client.ListOptions{LabelSelector: labels.NewSelector().Add(*req)}); err != nil {
+			return nil, err
+		}
+		for _, pod := range list.Items {
+			name := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+			if seen[name] || utils.IsSysPod(&pod) {
+				continue
+			}
+			seen[name] = true
+			pods = append(pods, pod)
+		}
+	}
+	return pods, nil
 }

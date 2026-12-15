@@ -137,6 +137,10 @@ func (m *SimpleMockPodService) ListMountPods(ctx context.Context) ([]corev1.Pod,
 	return nil, nil
 }
 
+func (m *SimpleMockPodService) ListAllAppPods(ctx context.Context) ([]corev1.Pod, error) {
+	return nil, nil
+}
+
 func (m *SimpleMockPodService) ListCSINodePod(ctx context.Context, nodeName string) ([]corev1.Pod, error) {
 	if m.listCSINodePods != nil {
 		return m.listCSINodePods(ctx, nodeName)

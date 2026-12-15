@@ -17,6 +17,7 @@
 package utils
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
@@ -160,5 +161,48 @@ func TestIndexAddNoDuplicateWhenStaleEntryRemoved(t *testing.T) {
 		{Namespace: "default", Name: "pod1"},
 	}) {
 		t.Errorf("expected index to be [pod1], got %v", i.Debug())
+	}
+}
+
+func TestIndexIterateCancelReleasesLock(t *testing.T) {
+	for _, descend := range []bool{false, true} {
+		idx := NewTimeIndexes[corev1.Pod]()
+		pods := []*corev1.Pod{
+			{ObjectMeta: metav1.ObjectMeta{Name: "pod1", Namespace: "default", UID: "1", CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Minute))}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "pod2", Namespace: "default", UID: "2", CreationTimestamp: metav1.NewTime(time.Now().Add(-1 * time.Minute))}},
+		}
+		metaGetter := func(p *corev1.Pod) metav1.ObjectMeta { return p.ObjectMeta }
+		resourceGetter := func(n types.NamespacedName) (*corev1.Pod, error) {
+			for _, p := range pods {
+				if p.Name == n.Name && p.Namespace == n.Namespace {
+					return p, nil
+				}
+			}
+			return nil, nil
+		}
+		for _, p := range pods {
+			idx.AddIndex(p, metaGetter, resourceGetter)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		ch := idx.Iterate(ctx, descend)
+		// Consume only the first item, leaving the iterator blocked trying to send the second.
+		if _, ok := <-ch; !ok {
+			t.Fatalf("descend=%v: expected first item from iterator", descend)
+		}
+		// Give the goroutine a moment to block on sending the second item, then cancel without draining.
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+
+		done := make(chan struct{})
+		go func() {
+			idx.RemoveIndex(types.NamespacedName{Namespace: "default", Name: "pod1"})
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatalf("descend=%v: RemoveIndex deadlocked after Iterate context cancellation", descend)
+		}
 	}
 }

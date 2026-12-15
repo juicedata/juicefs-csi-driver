@@ -23,6 +23,7 @@ import { SWRConfig } from 'swr'
 
 import { Layout, ResourceDetail, ResourceList } from '@/components'
 import ConfigDetail from '@/pages/config-detail'
+import Overview from '@/pages/overview'
 import { getBasePath, getHost, parseJSONResponse } from '@/utils'
 
 async function fetcher<T>(url: string, init?: RequestInit): Promise<T> {
@@ -80,7 +81,8 @@ const App = () => (
       <BrowserRouter basename={getBasePath()}>
         <Layout>
           <Routes>
-            <Route path="/" element={<Navigate replace to="/pods" />} />
+            <Route path="/" element={<Navigate replace to="/overview" />} />
+            <Route path="/overview" element={<Overview />} />
             <Route path="/:resources" element={<ResourceList />} />
             <Route
               path="/:resources/:namespace/:name"

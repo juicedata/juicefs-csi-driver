@@ -126,7 +126,7 @@ func (api *API) getPodMiddileware() gin.HandlerFunc {
 			return
 		}
 
-		if utils.IsAppPod(&pod) || utils.IsSysPod(&pod) || api.isWarmUpPod(c, &pod) || api.isSyncPod(c, &pod) || utils.IsAppPodShouldList(c, api.mgrClient, &pod) {
+		if utils.IsAppPod(&pod) || utils.IsSysPod(&pod) || api.isDashboardPod(&pod) || api.isWarmUpPod(c, &pod) || api.isSyncPod(c, &pod) || utils.IsAppPodShouldList(c, api.mgrClient, &pod) {
 			c.Set("pod", &pod)
 			return
 		}
@@ -134,6 +134,10 @@ func (api *API) getPodMiddileware() gin.HandlerFunc {
 		c.String(404, "not found")
 		c.Abort()
 	}
+}
+
+func (api *API) isDashboardPod(pod *corev1.Pod) bool {
+	return pod != nil && pod.Namespace == api.sysNamespace && pod.Labels["app"] == "juicefs-csi-dashboard"
 }
 
 // podFromContext returns the pod set by getPodMiddileware.

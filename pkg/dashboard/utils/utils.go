@@ -30,7 +30,6 @@ import (
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
-	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 )
 
 func IsAppPod(pod *corev1.Pod) bool {
@@ -55,17 +54,26 @@ func IsMountPod(pod *corev1.Pod) bool {
 }
 
 func IsSysPod(pod *corev1.Pod) bool {
-	sysPodNameLabels := []string{
-		"juicefs-mount",
-		"juicefs-csi-driver",
-		"juicefs-cache-group-operator",
-		"juicefs-operator",
-		"juicefs-cache-group-worker",
+	return SysPodType(pod) != ""
+}
+
+func SysPodType(pod *corev1.Pod) string {
+	if pod == nil || pod.Labels == nil {
+		return ""
 	}
-	if pod.Labels != nil {
-		return util.ContainsString(sysPodNameLabels, pod.Labels["app.kubernetes.io/name"])
+	switch pod.Labels["app.kubernetes.io/name"] {
+	case "juicefs-mount":
+		return "mount"
+	case "juicefs-csi-driver":
+		return "csi"
+	case "juicefs-operator", "juicefs-cache-group-operator", "juicefs-cache-group-worker":
+		return "operator"
 	}
-	return false
+	switch pod.Labels["app.kubernetes.io/managed-by"] {
+	case "juicefs-operator", "juicefs-cache-group-operator":
+		return "operator"
+	}
+	return ""
 }
 
 func IsCsiNode(pod *corev1.Pod) bool {

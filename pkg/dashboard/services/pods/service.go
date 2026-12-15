@@ -63,6 +63,9 @@ type PodService interface {
 	ListAppPods(ctx *gin.Context) (*ListAppPodResult, error)
 	ListSysPods(ctx *gin.Context) (*ListSysPodResult, error)
 	ListMountPods(ctx context.Context) ([]corev1.Pod, error)
+	// ListAllAppPods returns every pod that uses JuiceFS, with the same rules
+	// as the app pod list. The returned pods must be treated as read-only.
+	ListAllAppPods(ctx context.Context) ([]corev1.Pod, error)
 	ListCSINodePod(ctx context.Context, nodeName string) ([]corev1.Pod, error)
 	ListPodPVs(ctx context.Context, pod *corev1.Pod) ([]corev1.PersistentVolume, error)
 	ListPodPVCs(ctx context.Context, pod *corev1.Pod) ([]corev1.PersistentVolumeClaim, error)

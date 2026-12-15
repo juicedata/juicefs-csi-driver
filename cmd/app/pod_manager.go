@@ -62,7 +62,8 @@ func NewPodManager() (*PodManager, error) {
 		LeaderElectionResourceLock: "leases",
 		LeaderElectionID:           "pod.juicefs.com",
 		Cache: cache.Options{
-			Scheme: scheme,
+			Scheme:           scheme,
+			DefaultTransform: cache.TransformStripManagedFields(),
 			ByObject: map[client.Object]cache.ByObject{
 				&corev1.Pod{}: {
 					Field: fields.SelectorFromSet(map[string]string{

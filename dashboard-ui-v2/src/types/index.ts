@@ -55,6 +55,7 @@ export interface SysPagingListArgs {
   namespace?: string
   name?: string
   node?: string
+  type?: string
   sort?: Record<string, SortOrder>
   filter?: Record<string, (string | number)[] | null>
 

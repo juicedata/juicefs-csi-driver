@@ -51,6 +51,8 @@ type API struct {
 	secretSvc secrets.SecretService
 	jobSvc    jobs.JobService
 	eventSvc  events.EventService
+
+	overview overviewCache
 }
 
 func NewAPI(ctx context.Context, sysNamespace string, client client.Client, config *rest.Config, enableManager bool) *API {
@@ -119,6 +121,7 @@ func (api *API) Handle(group *gin.RouterGroup) {
 	group.PUT("/config", api.putCSIConfig())
 	group.GET("/nodes", api.getNodes())
 	group.GET("/version", api.getVersion())
+	group.GET("/overview", api.getOverview())
 
 	group.GET("/pvcs/uniqueids/:uniqueid", api.getPVCByUniqueId())
 	group.GET("/config/pvcs", api.listPVCWithSelectorHandler())

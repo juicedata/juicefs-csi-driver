@@ -267,7 +267,8 @@ func newManager(conf *rest.Config) (ctrl.Manager, error) {
 		LeaderElectionNamespace: leaderElectionNamespace,
 		LeaseDuration:           &leaderElectionLeaseDuration,
 		Cache: cache.Options{
-			Scheme: scheme,
+			Scheme:           scheme,
+			DefaultTransform: cache.TransformStripManagedFields(),
 		},
 	})
 }
