@@ -105,6 +105,12 @@ func (r *PodBuilder) NewMountPod(podName string) (*corev1.Pod, error) {
 		pod.Spec.InitContainers = append(pod.Spec.InitContainers, r.jfsSetting.Attr.InitContainers...)
 	}
 
+	// Mount pods never call the Kubernetes API. Unless juicefs/mount-service-account
+	// picks another one, they run as the CSI node service account, so keep its token out.
+	if pod.Spec.ServiceAccountName == config.CSIPod.Spec.ServiceAccountName {
+		automount := false
+		pod.Spec.AutomountServiceAccountToken = &automount
+	}
 	return pod, nil
 }
 

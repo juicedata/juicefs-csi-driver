@@ -34,6 +34,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/passfd"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -151,6 +152,7 @@ var (
 			NodeName:                      "node",
 			Hostname:                      "test",
 			PriorityClassName:             config.JFSMountPriorityName,
+			AutomountServiceAccountToken:  util.ToPtr(false),
 		},
 	}
 )
@@ -324,6 +326,8 @@ func TestNewMountPod(t *testing.T) {
 	podSATest := corev1.Pod{}
 	deepcopyPodFromDefault(&podSATest)
 	podSATest.Spec.ServiceAccountName = "test"
+	// a service account set with juicefs/mount-service-account decides its own token
+	podSATest.Spec.AutomountServiceAccountToken = nil
 	// FusePass is now supported by default
 	podSATest.Spec.Containers[0].Env = append(podSATest.Spec.Containers[0].Env, corev1.EnvVar{
 		Name:  "JFS_SUPER_COMM",

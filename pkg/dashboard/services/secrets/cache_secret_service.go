@@ -79,6 +79,8 @@ func (c *CacheSecretService) Reconcile(ctx context.Context, req reconcile.Reques
 				return &s, err
 			},
 		)
+	} else {
+		c.secretIndexes.RemoveIndex(req.NamespacedName)
 	}
 	secretLog.V(1).Info("secret created", "namespacedName", req.NamespacedName)
 	return reconcile.Result{}, nil
