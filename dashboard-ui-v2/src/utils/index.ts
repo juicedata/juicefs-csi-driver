@@ -619,11 +619,12 @@ export function isMountPod(pod: Pod): boolean {
 }
 
 export function isCacheGroupWorkerPod(pod: RawPod): boolean {
+  const managedBy = pod.metadata?.labels?.['app.kubernetes.io/managed-by']
   return (
     pod.metadata?.labels?.['app.kubernetes.io/name'] ===
       'juicefs-cache-group-worker' &&
-    pod.metadata?.labels?.['app.kubernetes.io/managed-by'] ===
-      'juicefs-operator'
+    (managedBy === 'juicefs-operator' ||
+      managedBy === 'juicefs-cache-group-operator')
   )
 }
 

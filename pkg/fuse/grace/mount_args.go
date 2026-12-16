@@ -164,8 +164,9 @@ func IsCacheGroupWorkerPod(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
 	}
+	managedBy := pod.Labels[operatorcommon.LabelManagedBy]
 	return pod.Labels[common.PodTypeKey] == operatorcommon.LabelWorkerValue &&
-		pod.Labels[operatorcommon.LabelManagedBy] == operatorcommon.LabelManagedByValue
+		(managedBy == operatorcommon.LabelManagedByValue || managedBy == "juicefs-cache-group-operator")
 }
 
 func parseBaselineMountSpec(pod *corev1.Pod, containerName string) (*baselineMountSpec, error) {
