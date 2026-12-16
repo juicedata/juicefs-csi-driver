@@ -52,6 +52,18 @@ interface OptionRow {
   value: string
 }
 
+const MAX_LIVE_LOG_CHARS = 200_000
+
+function appendBoundedLogs(prev: string, chunk: string): string {
+  const next = prev + chunk
+  if (next.length <= MAX_LIVE_LOG_CHARS) {
+    return next
+  }
+  const cut = next.slice(next.length - MAX_LIVE_LOG_CHARS)
+  const firstNewline = cut.indexOf('\n')
+  return firstNewline >= 0 ? cut.slice(firstNewline + 1) : cut
+}
+
 const QUICK_PRESETS: Array<{ label: string; key: string; value: string }> = [
   { label: 'verbose', key: 'verbose', value: '' },
   { label: 'buffer-size=1024', key: 'buffer-size', value: '1024' },
@@ -138,7 +150,7 @@ const MountOptionsTab: React.FC<{
             }
           }
         }
-        setLiveLogs((prev) => prev + msg.data)
+        setLiveLogs((prev) => appendBoundedLogs(prev, msg.data))
       },
     },
     active && showLogPanel && watchingLogs,
@@ -162,7 +174,7 @@ const MountOptionsTab: React.FC<{
     setAutoReveal(true)
     setLiveLogs((prev) => {
       const prefix = prev && !prev.endsWith('\n') ? '\n' : ''
-      return `${prev}${prefix}>>> [${ts}] ${text}\n`
+      return appendBoundedLogs(prev, `${prefix}>>> [${ts}] ${text}\n`)
     })
   }
 
