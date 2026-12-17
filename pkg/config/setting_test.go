@@ -2387,3 +2387,48 @@ func TestRestoredVolumeQuotaPath(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckRestoredSubdir(t *testing.T) {
+	const conflict = "conflicting subdir"
+	for _, tc := range []struct {
+		name, saved string
+		options     []string
+		shared      bool
+		wantErr     string
+	}{
+		{"matching option last", "/a", []string{"subdir=/z", "subdir=/a"}, false, conflict},
+		{"matching option first", "/a", []string{"subdir=/a", "subdir=/z"}, false, conflict},
+		{"conflict in middle", "/a", []string{"subdir=/a", "subdir=/z", "subdir=/a"}, false, conflict},
+		{"equivalent paths", "/a", []string{"subdir=/a/", "subdir=/a"}, false, ""},
+		{"equivalent template", "/a", []string{"subdir=/${VOLUME_ID}", "subdir=/a/"}, false, ""},
+		{"template conflict", "/a", []string{"subdir=/${SUB_PATH}", "subdir=/a"}, false, conflict},
+		{"root", "/", nil, false, ""},
+		{"missing option", "/a", nil, false, "restored volume directory"},
+		{"ordinary volume", "", []string{"subdir=/z", "subdir=/a"}, false, ""},
+		{"shared grouped option", "/a", []string{"debug,subdir=/a"}, true, ""},
+		{"shared conflict", "/a", []string{"debug,subdir=/z", "subdir=/a"}, true, conflict},
+		{"non-shared grouped option", "/a", []string{"debug,subdir=/a"}, false, "separate mountOptions entry"},
+		{"unrelated template", "/a", []string{"cache-dir=${MOUNT_POINT}", "subdir=/a"}, false, ""},
+		{"unresolved mount point", "/", []string{"subdir=${MOUNT_POINT}"}, false, "MOUNT_POINT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := JfsSetting{VolumeId: "a", SubPath: "data", Options: tc.options, PV: &corev1.PersistentVolume{}, Attr: &PodAttr{}}
+			if tc.shared {
+				s.MountShareMode = "fsShareMount"
+			}
+			attrs := map[string]string{common.RestoredSubdirKey: tc.saved}
+			check := func() {
+				t.Helper()
+				err := s.CheckRestoredSubdir(attrs)
+				if tc.wantErr != "" {
+					assert.ErrorContains(t, err, tc.wantErr)
+				} else {
+					assert.NoError(t, err)
+				}
+			}
+			check()
+			s.SetMountPodHash()
+			check()
+		})
+	}
+}

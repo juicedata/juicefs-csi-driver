@@ -307,31 +307,30 @@ func nodeSelectorCovers(later, earlier *metav1.LabelSelector) bool {
 		(len(later.MatchExpressions) == 0 || reflect.DeepEqual(later.MatchExpressions, earlier.MatchExpressions))
 }
 
-func snapshotOptionRoot(setting JfsSetting, options, patch []string) (string, error) {
-	merged := mergeMountOptions(options, patch)
-	if setting.PV == nil || setting.MountShareMode == "" {
-		if err := ValidateRestoreMountOptions(merged); err != nil {
+func (s *JfsSetting) uniqueSubdir(options []string, templatedPrefixLen int) (string, error) {
+	if s.PV == nil || s.MountShareMode == "" {
+		if err := ValidateRestoreMountOptions(options); err != nil {
 			return "", err
 		}
 	}
 
-	// Without a live mount, the controller cannot infer which option order the node used.
+	// Mount Pod hashing may reorder options, so every subdir must resolve to the same path.
 	var root string
-	for i, opt := range merged {
+	for i, opt := range options {
 		for part := range strings.SplitSeq(opt, ",") {
 			value, ok := SubdirOption(part)
 			if !ok {
 				continue
 			}
-			if i < len(patch) {
+			if i < templatedPrefixLen {
 				if strings.Contains(value, "${MOUNT_POINT}") {
 					return "", fmt.Errorf("snapshot subdir depends on the published MOUNT_POINT")
 				}
-				value = ReplaceMountPodTemplate(value, setting)
+				value = ReplaceMountPodTemplate(value, *s)
 			}
 			dir := path.Join("/", value)
 			if root != "" && root != dir {
-				return "", fmt.Errorf("conflicting subdir options for snapshot")
+				return "", fmt.Errorf("conflicting subdir options")
 			}
 			root = dir
 		}
@@ -373,7 +372,8 @@ func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC
 	}
 	var root string
 	for _, candidate := range candidates {
-		value, err := snapshotOptionRoot(setting, options, candidate.MountOptions)
+		merged := mergeMountOptions(options, candidate.MountOptions)
+		value, err := setting.uniqueSubdir(merged, len(candidate.MountOptions))
 		if err != nil {
 			return "", err
 		}

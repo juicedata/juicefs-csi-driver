@@ -1639,7 +1639,15 @@ func (s *JfsSetting) QuotaPath() string {
 }
 
 func (s *JfsSetting) CheckRestoredSubdir(attrs map[string]string) error {
-	if saved := attrs[common.RestoredSubdirKey]; saved != "" && saved != path.Join("/", s.effectiveSubdir()) {
+	saved := attrs[common.RestoredSubdirKey]
+	if saved == "" {
+		return nil
+	}
+	root, err := s.uniqueSubdir(s.Options, len(s.Options))
+	if err != nil {
+		return err
+	}
+	if root != saved {
 		return fmt.Errorf("mount subdir differs from the restored volume directory")
 	}
 	return nil
