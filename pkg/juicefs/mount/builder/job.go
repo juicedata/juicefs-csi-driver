@@ -20,7 +20,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -39,15 +42,121 @@ const DefaultJobTTLSecond = int32(5)
 
 type JobBuilder struct {
 	PodBuilder
+	mountRoot string
 }
 
 func NewJobBuilder(setting *config.JfsSetting, capacity int64) *JobBuilder {
-	return &JobBuilder{PodBuilder{
+	return &JobBuilder{PodBuilder: PodBuilder{
 		BaseBuilder: BaseBuilder{
 			jfsSetting: setting,
 			capacity:   capacity,
 		}},
 	}
+}
+
+func NewRestoreJobBuilder(setting *config.JfsSetting, mountRoot string) *JobBuilder {
+	r := NewJobBuilder(setting, 0)
+	r.mountRoot = mountRoot
+	return r
+}
+
+func (r *JobBuilder) snapshotOptions() []string {
+	if r.mountRoot == "" {
+		return slices.Clone(r.jfsSetting.Options)
+	}
+	var options []string
+	for _, group := range r.jfsSetting.Options {
+		options = append(options, strings.Split(group, ",")...)
+	}
+	for _, opt := range slices.Backward(options) {
+		if value, ok := config.SubdirOption(opt); ok {
+			if path.Join("/", value) == r.mountRoot {
+				return options
+			}
+			break
+		}
+	}
+	options = slices.DeleteFunc(options, func(option string) bool {
+		_, ok := config.SubdirOption(option)
+		return ok
+	})
+	if r.mountRoot != "/" {
+		options = append(options, "subdir="+r.mountRoot)
+	}
+	return options
+}
+
+func legacyMountIdentity(line string) string {
+	prefix, flags, ok := strings.Cut(line, " -o ")
+	if !ok {
+		return line
+	}
+	opts := slices.DeleteFunc(strings.Split(flags, ","), func(opt string) bool {
+		name, v, ok := strings.Cut(opt, "=")
+		if !ok || (name != "buffer-size" && name != "cache-size") {
+			return false
+		}
+		_, err := strconv.ParseUint(v, 10, 64)
+		return err == nil
+	})
+	if len(opts) == 0 {
+		return prefix
+	}
+	return prefix + " -o " + strings.Join(opts, ",")
+}
+
+func (r *JobBuilder) MatchesLegacyRestore(job *batchv1.Job, snapshot, source, target, dest string) bool {
+	script := r.LegacyRestoreScript(job, snapshot, source, target, dest)
+	return script != "" && r.MatchesLegacyMount(script)
+}
+
+func (r *JobBuilder) LegacyRestoreScript(job *batchv1.Job, snapshot, source, target, dest string) string {
+	if len(job.Spec.Template.Spec.Containers) != 1 || job.Labels["snapshot"] != snapshot || job.Labels["app"] != "juicefs-restore" {
+		return ""
+	}
+	c := &job.Spec.Template.Spec.Containers[0]
+	if len(c.Command) != 3 || c.Command[0] != "sh" || c.Command[1] != "-c" || len(c.Args) != 0 {
+		return ""
+	}
+	for _, value := range []string{snapshot, source, target, dest} {
+		if value == "" || strings.IndexFunc(value, func(ch rune) bool {
+			return !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && !unicode.IsMark(ch) && !strings.ContainsRune("/._-+@:", ch)
+		}) >= 0 {
+			return ""
+		}
+	}
+	lines := strings.Split(c.Command[2], "\n")
+	clonePrefix := fmt.Sprintf("juicefs clone -p /mnt/jfs/.snapshots/%s/%s /mnt/jfs/", source, snapshot)
+	var sameDest bool
+	for _, line := range lines {
+		if arg, ok := strings.CutPrefix(line, clonePrefix); ok && !slices.Contains(strings.Split(arg, "/"), "..") {
+			sameDest = path.Clean("/"+arg) == path.Clean("/"+dest)
+		}
+	}
+	if !slices.Contains(lines, `echo "Target Volume: `+target+`"`) || !sameDest {
+		return ""
+	}
+	for _, vol := range job.Spec.Template.Spec.Volumes {
+		if vol.Secret != nil && vol.Secret.SecretName == r.jfsSetting.SecretName {
+			return c.Command[2]
+		}
+	}
+	for _, env := range c.Env {
+		if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == r.jfsSetting.SecretName {
+			return c.Command[2]
+		}
+	}
+	return ""
+}
+
+func (r *JobBuilder) MatchesLegacyMount(script string) bool {
+	expected := legacyMountIdentity(r.getJobCommand(r.snapshotOptions()))
+	for line := range strings.SplitSeq(script, "\n") {
+		if legacyMountIdentity(line) == expected {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *JobBuilder) NewJobForCreateVolume() *batchv1.Job {
@@ -314,14 +423,14 @@ func (r *JobBuilder) NewJobForSnapshotVolume(jobName, snapshotID, sourceVolumeID
 	if len(r.jfsSetting.Options) > 0 {
 		r.jfsSetting.Options = strings.Split(strings.Join(r.jfsSetting.Options, ","), ",")
 	}
-	relative, err := relativeSnapshotPath(snapshotMountRoot(r.jfsSetting.Options), absolute)
+	relative, err := RelativeSnapshotPath(SnapshotMountRoot(r.jfsSetting.Options), absolute)
 	if err != nil {
 		return nil, err
 	}
 	return r.snapshotJob(job, snapshotID, sourceVolumeID, relative), nil
 }
 
-func snapshotMountRoot(options []string) string {
+func SnapshotMountRoot(options []string) string {
 	root := "/"
 	for _, opt := range options {
 		if v, ok := config.SubdirOption(opt); ok {
@@ -338,13 +447,13 @@ func (r *JobBuilder) CheckSnapshotSecret(secret *corev1.Secret, source string) e
 	}
 	saved.MountPath = ""
 	options := config.ReplaceMountPodTemplate(strings.Join(saved.Options, ","), saved)
-	if saved.VolumeId != source || snapshotMountRoot(strings.Split(options, ",")) != snapshotMountRoot(r.jfsSetting.Options) {
+	if saved.VolumeId != source || SnapshotMountRoot(strings.Split(options, ",")) != SnapshotMountRoot(r.jfsSetting.Options) {
 		return fmt.Errorf("source volume or mount root differs from snapshot secret %s", secret.Name)
 	}
 	return nil
 }
 
-func relativeSnapshotPath(root, absolute string) (string, error) {
+func RelativeSnapshotPath(root, absolute string) (string, error) {
 	if root == absolute {
 		return "", fmt.Errorf("volume directory is the root of the snapshot Job mount")
 	}
@@ -426,7 +535,11 @@ func (r *JobBuilder) NewJobForRestore(jobName, snapshotID, sourceVolumeID, targe
 	}
 
 	// Generate mount command and modify for restore operation
-	mountCmd := r.getJobCommand(r.jfsSetting.Options)
+	args, options := r.jobMountArgs(r.snapshotOptions())
+	mountCmd := util.QuoteForShell(strings.Join(args, " "))
+	if len(options) != 0 {
+		mountCmd += ` -o "$3"`
+	}
 	initCmd := r.genInitCommand()
 
 	restoreCmd := fmt.Sprintf(`
@@ -434,9 +547,6 @@ set -ex
 echo "=========================================="
 echo "JuiceFS Snapshot Restore"
 echo "Time: $(date)"
-echo "Snapshot: %s"
-echo "Source Volume: %s"
-echo "Target Volume: %s"
 echo "=========================================="
 
 echo "Mounting JuiceFS..."
@@ -444,20 +554,13 @@ echo "Mounting JuiceFS..."
 sleep 2
 
 echo "Preparing target directory..."
-# If target exists and is empty, remove it so clone can create it
-# If target has files, clone will fail (which is correct - we shouldn't overwrite)
-if [ -d "/mnt/jfs/%s" ]; then
-	if [ -z "$(ls -A /mnt/jfs/%s)" ]; then
-		echo "Target directory exists but is empty, removing it..."
-		rmdir /mnt/jfs/%s
-	else
-		echo "Target directory exists and has files, aborting!"
-		exit 1
-	fi
+mkdir -p "$(dirname "$1")"
+if [ -d "$1" ]; then
+	rmdir "$1"
 fi
 
 echo "Cloning snapshot to new volume using native juicefs clone..."
-juicefs clone -p /mnt/jfs/.snapshots/%s/%s /mnt/jfs/%s
+juicefs clone -p "$2" "$1"
 
 echo "=========================================="
 echo "Restore completed successfully!"
@@ -465,10 +568,10 @@ echo "Time: $(date)"
 echo "=========================================="
 
 umount /mnt/jfs -l && rmdir /mnt/jfs || true
-`, snapshotID, sourceVolumeID, targetVolumeID, mountCmd, targetPath, targetPath, targetPath, sourceVolumeID, snapshotID, targetPath)
+`, mountCmd)
 
 	cmd := strings.Join([]string{initCmd, restoreCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "restore", snapshotJobPath(targetPath), snapshotJobPath(path.Join(".snapshots", sourceVolumeID, snapshotID)), strings.ReplaceAll(strings.Join(options, ","), "$", "$$")}
 
 	return job
 }

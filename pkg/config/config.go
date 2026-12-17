@@ -288,6 +288,57 @@ func SubdirOption(option string) (string, bool) {
 	return strings.TrimSpace(value), ok && strings.TrimSpace(key) == "subdir"
 }
 
+func ValidateRestoreMountOptions(options []string) error {
+	for _, opt := range options {
+		for part := range strings.SplitSeq(opt, ",") {
+			if _, ok := SubdirOption(part); part != opt && ok {
+				return fmt.Errorf("specify subdir as a separate mountOptions entry")
+			}
+		}
+	}
+	return nil
+}
+
+func nodeSelectorCovers(later, earlier *metav1.LabelSelector) bool {
+	if later == nil {
+		return true
+	}
+	return earlier != nil && labels.ValidatedSetSelector(later.MatchLabels).Matches(labels.Set(earlier.MatchLabels)) &&
+		(len(later.MatchExpressions) == 0 || reflect.DeepEqual(later.MatchExpressions, earlier.MatchExpressions))
+}
+
+func snapshotOptionRoot(setting JfsSetting, options, patch []string) (string, error) {
+	merged := mergeMountOptions(options, patch)
+	if setting.PV == nil || setting.MountShareMode == "" {
+		if err := ValidateRestoreMountOptions(merged); err != nil {
+			return "", err
+		}
+	}
+
+	// Without a live mount, the controller cannot infer which option order the node used.
+	var root string
+	for i, opt := range merged {
+		for part := range strings.SplitSeq(opt, ",") {
+			value, ok := SubdirOption(part)
+			if !ok {
+				continue
+			}
+			if i < len(patch) {
+				if strings.Contains(value, "${MOUNT_POINT}") {
+					return "", fmt.Errorf("snapshot subdir depends on the published MOUNT_POINT")
+				}
+				value = ReplaceMountPodTemplate(value, setting)
+			}
+			dir := path.Join("/", value)
+			if root != "" && root != dir {
+				return "", fmt.Errorf("conflicting subdir options for snapshot")
+			}
+			root = dir
+		}
+	}
+	return path.Join("/", root), nil
+}
+
 func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC bool) (string, error) {
 	// A snapshot can outlive a publication or be restored before a target node exists.
 	// Keep every possible last matching mountOptions patch until an unconditional one replaces it.
@@ -296,49 +347,23 @@ func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC
 		if len(patch.MountOptions) == 0 || (patch.PVCSelector != nil && !unknownPVC && !patch.matchPVC(setting.PVC)) {
 			continue
 		}
-		if patch.NodeSelector == nil && (patch.PVCSelector == nil || !unknownPVC) {
-			candidates = candidates[:0]
-		}
 		candidates = slices.DeleteFunc(candidates, func(earlier MountPodPatch) bool {
-			return reflect.DeepEqual(earlier.NodeSelector, patch.NodeSelector) &&
-				(!unknownPVC || reflect.DeepEqual(earlier.PVCSelector, patch.PVCSelector))
+			return nodeSelectorCovers(patch.NodeSelector, earlier.NodeSelector) &&
+				(!unknownPVC || patch.PVCSelector == nil || reflect.DeepEqual(earlier.PVCSelector, patch.PVCSelector))
 		})
 		candidates = append(candidates, patch)
 	}
-	var last, sorted string
-	for _, opt := range options {
-		if v, ok := SubdirOption(opt); ok {
-			last = v
-			if v > sorted {
-				sorted = v
-			}
-		}
-	}
 	var root string
 	for _, candidate := range candidates {
-		value, overridden := "", false
-		for _, opt := range candidate.MountOptions {
-			if v, ok := SubdirOption(opt); ok {
-				value, overridden = v, true
-			}
+		value, err := snapshotOptionRoot(setting, options, candidate.MountOptions)
+		if err != nil {
+			return "", err
 		}
-		if !overridden {
-			if path.Join("/", last) != path.Join("/", sorted) {
-				return "", fmt.Errorf("conflicting subdir options select different directories for sidecar and Mount Pod")
-			}
-			value = last
-		} else {
-			if strings.Contains(value, "${MOUNT_POINT}") {
-				return "", fmt.Errorf("snapshot subdir depends on the published MOUNT_POINT")
-			}
-			value = ReplaceMountPodTemplate(value, setting)
-		}
-		value = path.Join("/", value)
 		if root != "" && root != value {
-			if unknownPVC {
+			if unknownPVC && slices.ContainsFunc(candidates, func(p MountPodPatch) bool { return p.PVCSelector != nil }) {
 				return "", fmt.Errorf("snapshot subdir depends on the publishing node or target PVC: enable --extra-create-metadata on the external CSI provisioner")
 			}
-			return "", fmt.Errorf("snapshot subdir depends on the publishing node")
+			return "", fmt.Errorf("snapshot subdir depends on the publishing node: omit nodeSelector to use the same subdir on every node")
 		}
 		root = value
 	}

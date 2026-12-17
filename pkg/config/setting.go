@@ -757,7 +757,6 @@ func RenewMountPodSetting(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeClai
 	if err = setting.ReNew(mountPod, pvc, pv, custSecret); err != nil {
 		return nil, err
 	}
-	setting.MountShareMode = resolveMountShareMode(mountPod)
 	return setting, nil
 }
 
@@ -1003,6 +1002,7 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 		s.Attr.Annotations = make(map[string]string)
 	}
 	if mountPath == "" {
+		s.MountShareMode = resolveMountShareMode(mountPod)
 		var err error
 		mountPath, _, err = util.GetMountPathOfPod(*mountPod)
 		if err != nil {
@@ -1011,6 +1011,17 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 	}
 	// apply config without replace template to calculate hash
 	applyConfigPatch(s, false)
+	if s.volumeScopedMount() {
+		if pv == nil || pv.Spec.CSI == nil {
+			return fmt.Errorf("cannot resolve shared mount subdir without its CSI volume")
+		}
+		for _, ref := range mountPod.Annotations {
+			if name := GetPVNameFromTarget(ref); name != "" && name != pv.Name {
+				return fmt.Errorf("cannot renew volume-specific subdir on a Mount Pod with references to multiple PVs")
+			}
+		}
+		s.VolumeId, s.SubPath = pv.Spec.CSI.VolumeHandle, pv.Spec.CSI.VolumeAttributes["subPath"]
+	}
 	s.ClientConfPath = DefaultClientConfPath
 	if err := GenCacheDirs(s, nil); err != nil {
 		return err
@@ -1361,6 +1372,23 @@ func applyPatchResourcePercentages(setting *JfsSetting, patch MountPodPatch, app
 	applyResourcePercentages(&setting.Attr.Resources.Limits, patch.ResourcePercentages.Limits, minLimits, appResources.Limits)
 }
 
+func mergeMountOptions(options, patch []string) []string {
+	merged := make([]string, 0, len(patch)+len(options))
+	merged = append(merged, patch...)
+	keys := make(map[string]bool, len(patch))
+	for _, opt := range patch {
+		key, _, _ := strings.Cut(opt, "=")
+		keys[strings.TrimSpace(key)] = true
+	}
+	for _, opt := range options {
+		key, _, _ := strings.Cut(opt, "=")
+		if !keys[strings.TrimSpace(key)] {
+			merged = append(merged, opt)
+		}
+	}
+	return merged
+}
+
 func applyConfigPatch(setting *JfsSetting, replaceTemplate bool) {
 	attr := setting.Attr
 	// overwrite by mountpod patch
@@ -1412,24 +1440,13 @@ func applyConfigPatch(setting *JfsSetting, replaceTemplate bool) {
 	attr.InitContainers = patch.InitContainers
 	attr.CacheDirs = patch.CacheDirs
 
-	newOptions := make([]string, 0)
-	patchOptionsMap := make(map[string]bool)
-	for _, option := range patch.MountOptions {
-		pair := strings.Split(option, "=")
-		patchOptionsMap[strings.TrimSpace(pair[0])] = true
-		if v := processOption(option, setting.Attr.Resources); v != "" {
-			newOptions = append(newOptions, v)
+	options := mergeMountOptions(setting.Options, patch.MountOptions)
+	setting.Options = options[:0]
+	for _, option := range options {
+		if v := processOption(option, attr.Resources); v != "" {
+			setting.Options = append(setting.Options, v)
 		}
 	}
-	for _, option := range setting.Options {
-		pair := strings.Split(option, "=")
-		if _, ok := patchOptionsMap[strings.TrimSpace(pair[0])]; !ok {
-			if v := processOption(option, setting.Attr.Resources); v != "" {
-				newOptions = append(newOptions, v)
-			}
-		}
-	}
-	setting.Options = newOptions
 
 	if delay, ok := attr.Annotations[common.DeleteDelayTimeKey]; ok {
 		if _, err := time.ParseDuration(delay); err != nil {
@@ -1468,6 +1485,20 @@ func GetPVNameFromTarget(target string) string {
 		return ""
 	}
 	return pvName[:index]
+}
+
+func (s *JfsSetting) volumeScopedMount() bool {
+	if s.MountShareMode == "" {
+		return false
+	}
+	for _, option := range s.Options {
+		for part := range strings.SplitSeq(option, ",") {
+			if v, ok := SubdirOption(part); ok && (strings.Contains(v, "${VOLUME_ID}") || strings.Contains(v, "${SUB_PATH}")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func GenHashOfSetting(_ klog.Logger, setting JfsSetting) string {
@@ -1537,8 +1568,10 @@ func (s *JfsSetting) SetMountPodHash() {
 	setting := *s
 	// target path should not affect hash val
 	setting.TargetPath = ""
-	setting.VolumeId = ""
-	setting.SubPath = ""
+	if !setting.volumeScopedMount() {
+		setting.VolumeId = ""
+		setting.SubPath = ""
+	}
 	setting.InitConfig = ""
 	// in Publish, setting hash is calculated before mountPath is set correctly. Set it as the same as Publish
 	setting.MountPath = filepath.Join(PodMountBase, setting.UniqueId)

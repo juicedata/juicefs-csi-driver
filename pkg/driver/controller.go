@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path"
 	"reflect"
@@ -95,6 +96,22 @@ func (d *controllerService) setQuotaInController(
 	return nil
 }
 
+func restoreVolumeContext(attrs map[string]string, mountOptions []string) (map[string]string, error) {
+	if err := config.ValidateRestoreMountOptions(mountOptions); err != nil {
+		return nil, err
+	}
+	ctx := make(map[string]string, len(attrs)+2)
+	maps.Copy(ctx, attrs)
+	if len(mountOptions) > 0 {
+		flags := strings.Join(mountOptions, ",")
+		if existing := attrs["mountOptions"]; existing != "" {
+			flags += "," + existing
+		}
+		ctx["mountOptions"] = flags
+	}
+	return ctx, nil
+}
+
 // CreateVolume create directory in an existing JuiceFS filesystem
 func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
 	log := klog.NewKlogr().WithName("CreateVolume")
@@ -149,8 +166,12 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 		}
 		volCtx[k] = v
 	}
+	var options []string
 	// return error if set readonly in dynamic provisioner
 	for _, vc := range req.VolumeCapabilities {
+		if m := vc.GetMount(); m != nil {
+			options = append(options, m.MountFlags...)
+		}
 		if vc.AccessMode.GetMode() == csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY {
 			return nil, status.Errorf(codes.InvalidArgument, "Dynamic mounting uses the sub-path named pv name as data isolation, so read-only mode cannot be used.")
 		}
@@ -159,7 +180,11 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 	// Restore from snapshot if requested
 	if snapshotID != "" && sourceVolumeID != "" {
 		log.Info("restoring volume from snapshot", "volumeId", volumeId, "snapshotID", snapshotID)
-		if err := d.juicefs.RestoreSnapshot(ctx, snapshotID, sourceVolumeID, volumeId, subPath, secrets, volCtx); err != nil {
+		restoreCtx, err := restoreVolumeContext(volCtx, options)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		if err := d.juicefs.RestoreSnapshot(ctx, snapshotID, sourceVolumeID, volumeId, subPath, secrets, restoreCtx); err != nil {
 			log.Error(err, "Failed to restore snapshot", "volumeId", volumeId, "snapshotID", snapshotID)
 			return nil, status.Errorf(codes.Internal, "Could not restore snapshot: %v", err)
 		}
@@ -173,13 +198,6 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 	// check if use secretFinalizer
 	if req.Parameters["secretFinalizer"] == "true" {
 		log.Info("volume uses secretFinalizer, please enable provisioner in CSI Controller, not works in default mode.", "volumeId", volumeId)
-	}
-
-	options := []string{}
-	for _, vc := range req.VolumeCapabilities {
-		if m := vc.GetMount(); m != nil {
-			options = append(options, m.MountFlags...)
-		}
 	}
 
 	if config.GlobalConfig.EnableSetQuota == nil || *config.GlobalConfig.EnableSetQuota {

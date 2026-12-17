@@ -48,13 +48,7 @@ func publishedMountRoot(options []string) (string, error) {
 	if len(options) == 0 || strings.ContainsAny(strings.Join(options, ","), "'\"\\$`") {
 		return "", fmt.Errorf("cannot determine mounted directory")
 	}
-	root := "/"
-	for _, opt := range options {
-		if v, ok := config.SubdirOption(opt); ok {
-			root = path.Join("/", v)
-		}
-	}
-	return root, nil
+	return builder.SnapshotMountRoot(options), nil
 }
 
 func (j *juicefs) checkSidecarSnapshotPath(ctx context.Context, pvc *corev1.PersistentVolumeClaim, expected string) error {
