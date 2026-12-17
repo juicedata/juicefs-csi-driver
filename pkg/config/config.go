@@ -339,6 +339,24 @@ func snapshotOptionRoot(setting JfsSetting, options, patch []string) (string, er
 	return path.Join("/", root), nil
 }
 
+func (c *Config) CheckSnapshotEndpoint(setting JfsSetting, unknownPVC bool) error {
+	key, expected := "BASE_URL", setting.Envs["BASE_URL"]
+	if setting.IsCe {
+		key, expected = "metaurl", setting.MetaUrl
+	}
+	for _, patch := range c.MountPodPatch {
+		if patch.PVCSelector != nil && !unknownPVC && !patch.matchPVC(setting.PVC) {
+			continue
+		}
+		for _, env := range patch.Env {
+			if env.Name == key && (env.ValueFrom != nil || env.Value != expected) {
+				return fmt.Errorf("cannot verify snapshot filesystem with a mount patch overriding %s", key)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC bool) (string, error) {
 	// A snapshot can outlive a publication or be restored before a target node exists.
 	// Keep every possible last matching mountOptions patch until an unconditional one replaces it.

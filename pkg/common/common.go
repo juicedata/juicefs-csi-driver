@@ -110,6 +110,7 @@ const (
 	JfsUpgradeConfig  = "juicefs-upgrade-config"
 
 	ControllerQuotaSetKey = "juicefs/controller-quota-set"
+	RestoredSubdirKey     = "csi.juicefs.com/restored-subdir"
 
 	// mount share mode
 	// only accept two value, storageClassShareMount or fsShareMount

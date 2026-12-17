@@ -42,21 +42,26 @@ const (
 	testSourceVol  = "pvc-source"
 )
 
+func fastSnapshotPoll(t *testing.T) {
+	t.Helper()
+	orig := snapshotJobPollInterval
+	snapshotJobPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { snapshotJobPollInterval = orig })
+}
+
 func newTestJuicefsForRestore(t *testing.T) (*juicefs, *fake.Clientset) {
 	t.Helper()
 
-	origPoll := restoreJobPollInterval
+	fastSnapshotPoll(t)
 	origNamespace := config.Namespace
 	origMountImage := config.DefaultEEMountImage
 	origNodeName := config.NodeName
 
-	restoreJobPollInterval = 10 * time.Millisecond
 	config.Namespace = "kube-system"
 	config.DefaultEEMountImage = "juicedata/mount:ee-5.1.0"
 	config.NodeName = ""
 
 	t.Cleanup(func() {
-		restoreJobPollInterval = origPoll
 		config.Namespace = origNamespace
 		config.DefaultEEMountImage = origMountImage
 		config.NodeName = origNodeName

@@ -33,6 +33,8 @@ JuiceFS CSI Driver 使用 [`juicefs clone`](https://juicefs.com/docs/zh/cloud/re
 
 - **恢复快照**：CSI Driver 会启动一个 Job，将快照目录克隆到新 PV 挂载的目录。如果目标卷配置了 `subdir` 挂载选项，恢复目录位于该子目录下。如果通过 PVC 选择器设置目标子目录，外部 CSI provisioner 需要启用 `--extra-create-metadata`，将 PVC 名称和命名空间传给驱动。社区版要求快照和目标卷属于同一文件系统。请将目标卷的 `subdir` 单独列为一项挂载选项。共享挂载 Pod 使用按卷展开的 `subdir` 模板时，请先升级各节点上的 CSI 驱动，再恢复卷。如果多个 PV 已经共用同一个挂载 Pod，请先重新发布这些卷，再使用按卷展开的模板更新该 Pod。
   
+  恢复目标必须在创建快照时 Job 的挂载根目录内。例如，全局补丁 `subdir=/groups/${VOLUME_ID}` 会将卷 A 的快照保存在 /groups/A 下。恢复到 /groups/B 的请求会在启动 Job 之前失败。请让 Job 使用共同的挂载根目录，并分别为 PV 配置子目录。驱动会在新 PV 中记录恢复时的子目录。如果后续修改 PVC 标签或挂载补丁导致目录变化，挂载将失败，直到配置再次匹配。扩容和删除使用记录的子目录。
+
   如果挂载补丁要在所有节点设置相同的 `subdir`，请省略 `nodeSelector`。如果注入 sidecar 时没有可用于匹配的节点标签，驱动会跳过显式配置了 `nodeSelector: {}` 的补丁。
 
 - **删除快照**：CSI Driver 会启动一个 Job，删除 `.snapshots/<sourceVolumeID>/<snapshotID>` 目录。

@@ -171,9 +171,16 @@ func (r *BaseBuilder) genHostname() string {
 	}
 }
 
+func mountArgument(value string) string {
+	if strings.ContainsAny(value, " \t\n'\"") {
+		return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+	}
+	return security.EscapeBashStr(value)
+}
+
 // genMountCommand generates mount command
 func (r *BaseBuilder) genMountCommand() string {
-	cmd := ""
+	var mountArgs []string
 	options := []string{}
 	subdir := r.jfsSetting.SubPath
 	if r.jfsSetting.MountShareMode == "" {
@@ -195,7 +202,7 @@ func (r *BaseBuilder) genMountCommand() string {
 		options = r.jfsSetting.Options
 	}
 	if r.jfsSetting.IsCe {
-		mountArgs := []string{"exec", config.CeMountPath, "${metaurl}", security.EscapeBashStr(r.jfsSetting.MountPath)}
+		mountArgs = []string{"exec", config.CeMountPath, "${metaurl}", security.EscapeBashStr(r.jfsSetting.MountPath)}
 		if !util.ContainsPrefix(options, "metrics=") {
 			if r.jfsSetting.Attr.HostNetwork {
 				// Pick up a random (useable) port for hostNetwork MountPods.
@@ -204,19 +211,16 @@ func (r *BaseBuilder) genMountCommand() string {
 				options = append(options, "metrics=0.0.0.0:9567")
 			}
 		}
-		mountArgs = append(mountArgs, "-o", security.EscapeBashStr(strings.Join(options, ",")))
-		cmd = strings.Join(mountArgs, " ")
 	} else {
-		mountArgs := []string{"exec", config.JfsMountPath, security.EscapeBashStr(r.jfsSetting.Source), security.EscapeBashStr(r.jfsSetting.MountPath)}
+		mountArgs = []string{"exec", config.JfsMountPath, security.EscapeBashStr(r.jfsSetting.Source), security.EscapeBashStr(r.jfsSetting.MountPath)}
 		mountOptions := []string{"foreground", "no-update"}
 		if r.jfsSetting.EncryptRsaKey != "" {
 			mountOptions = append(mountOptions, "rsa-key=/root/.rsa/rsa-key.pem")
 		}
 		mountOptions = append(mountOptions, options...)
-		mountArgs = append(mountArgs, "-o", security.EscapeBashStr(strings.Join(mountOptions, ",")))
-		cmd = strings.Join(mountArgs, " ")
+		options = mountOptions
 	}
-	return util.QuoteForShell(cmd)
+	return util.QuoteForShell(strings.Join(mountArgs, " ")) + " -o " + mountArgument(strings.Join(options, ","))
 }
 
 // genInitCommand generates init command
@@ -246,20 +250,25 @@ func (r *BaseBuilder) genInitCommand() string {
 	return formatCmd
 }
 
-func (r *BaseBuilder) getQuotaPath() string {
-	quotaPath := r.jfsSetting.SubPath
-	var subdir string
-	for _, o := range r.jfsSetting.Options {
-		pair := strings.Split(o, "=")
-		if len(pair) != 2 {
-			continue
-		}
-		if pair[0] == "subdir" {
-			subdir = path.Join("/", pair[1])
-		}
+func (r *BaseBuilder) setMountPostStart(c *corev1.Container) {
+	capacity := ""
+	if r.capacity > 0 {
+		capacity = strconv.FormatInt(r.capacity, 10)
 	}
-	targetPath := path.Join(subdir, quotaPath)
-	return targetPath
+	setting := r.jfsSetting
+	edition := "ce"
+	if !setting.IsCe {
+		edition = "ee"
+	}
+	cmd := fmt.Sprintf("time subpath=%s name=%s capacity=%s community=%s quotaPath=%s %s '%s' >> /proc/1/fd/1",
+		mountArgument(setting.SubPath), security.EscapeBashStr(setting.Name), capacity, edition,
+		mountArgument(setting.QuotaPath()), checkMountScriptPath, security.EscapeBashStr(setting.MountPath))
+	if c.Lifecycle == nil {
+		c.Lifecycle = &corev1.Lifecycle{}
+	}
+	c.Lifecycle.PostStart = &corev1.LifecycleHandler{
+		Exec: &corev1.ExecAction{Command: []string{"bash", "-c", cmd}},
+	}
 }
 
 // genJobCommand generates job command

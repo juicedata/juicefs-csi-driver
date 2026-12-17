@@ -51,7 +51,7 @@ type controllerService struct {
 	juicefs   juicefs.Interface
 	vols      map[string]int64
 	volsLock  sync.RWMutex
-	volLocks  *resource.VolumeLocks
+	volLocks  resource.VolumeLocks
 	quotaPool *dispatch.Pool
 }
 
@@ -61,7 +61,6 @@ func newControllerService(k8sClient *k8sclient.K8sClient) (*controllerService, e
 	return &controllerService{
 		juicefs:   jfs,
 		vols:      make(map[string]int64),
-		volLocks:  resource.NewVolumeLocks(),
 		quotaPool: dispatch.NewPool(defaultQuotaPoolNum),
 	}, nil
 }
@@ -80,7 +79,6 @@ func (d *controllerService) setQuotaInController(
 	quotaPath := path.Join("/", subdir, subPath)
 	if capacityRange != nil && capacityRange.RequiredBytes > 0 {
 		capacity := capacityRange.RequiredBytes
-		log.V(1).Info("setting quota in controller", "volumeId", volumeId, "name", secrets["name"], "path", quotaPath, "capacity", capacity)
 
 		settings, err := d.juicefs.Settings(ctx, volumeId, volumeId, secrets["name"], secrets, volCtx, mountOptions)
 		if err != nil {
@@ -88,6 +86,15 @@ func (d *controllerService) setQuotaInController(
 			return status.Errorf(codes.Internal, "Could not get settings for quota: %v", err)
 		}
 
+		if settings == nil || (volCtx == nil && settings.UsePod && (settings.PV == nil || settings.PV.Spec.CSI == nil)) {
+			return status.Error(codes.Internal, "cannot resolve settings for quota")
+		}
+		if pv := settings.PV; pv != nil && pv.Spec.CSI != nil {
+			if root := pv.Spec.CSI.VolumeAttributes[common.RestoredSubdirKey]; root != "" {
+				quotaPath = path.Join(root, subPath)
+			}
+		}
+		log.V(1).Info("setting quota in controller", "volumeId", volumeId, "name", secrets["name"], "path", quotaPath, "capacity", capacity)
 		if err := d.juicefs.SetQuota(ctx, secrets, settings, quotaPath, capacity); err != nil {
 			log.Error(err, "failed to set quota in controller", "quotaPath", quotaPath, "capacity", capacity)
 			return status.Errorf(codes.Internal, "Could not set quota: %v", err)
@@ -136,27 +143,17 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 	secrets := req.Secrets
 	log.Info("Secrets contains keys", "secretKeys", reflect.ValueOf(secrets).MapKeys())
 
-	// Check if restoring from snapshot
-	var snapshotID string
-	var sourceVolumeID string
-	var err error
-	if req.VolumeContentSource != nil {
-		if snapshot := req.VolumeContentSource.GetSnapshot(); snapshot != nil {
-			snapshotID, sourceVolumeID, err = util.ParseSnapshotHandle(snapshot.GetSnapshotId())
-			if err != nil {
-				return nil, status.Errorf(codes.NotFound, "Could not parse snapshot handle: %v", err)
-			}
+	var snapshotID, sourceVolumeID string
+	if source, ok := req.GetVolumeContentSource().GetType().(*csi.VolumeContentSource_Snapshot); ok {
+		if source == nil || source.Snapshot == nil {
+			return nil, status.Error(codes.NotFound, "Snapshot source is missing")
+		}
+		var err error
+		snapshotID, sourceVolumeID, err = util.ParseSnapshotHandle(source.Snapshot.GetSnapshotId())
+		if err != nil {
+			return nil, status.Errorf(codes.NotFound, "Could not parse snapshot handle: %v", err)
 		}
 	}
-
-	requiredCap := req.CapacityRange.GetRequiredBytes()
-	d.volsLock.Lock()
-	if capa, ok := d.vols[req.Name]; ok && capa < requiredCap {
-		d.volsLock.Unlock()
-		return nil, status.Errorf(codes.AlreadyExists, "Volume: %q, capacity bytes: %d", req.Name, requiredCap)
-	}
-	d.vols[req.Name] = requiredCap
-	d.volsLock.Unlock()
 
 	// set volume context
 	volCtx := make(map[string]string)
@@ -166,6 +163,7 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 		}
 		volCtx[k] = v
 	}
+	delete(volCtx, common.RestoredSubdirKey)
 	var options []string
 	// return error if set readonly in dynamic provisioner
 	for _, vc := range req.VolumeCapabilities {
@@ -177,17 +175,35 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 		}
 	}
 
-	// Restore from snapshot if requested
-	if snapshotID != "" && sourceVolumeID != "" {
-		log.Info("restoring volume from snapshot", "volumeId", volumeId, "snapshotID", snapshotID)
-		restoreCtx, err := restoreVolumeContext(volCtx, options)
+	var restoreCtx map[string]string
+	if snapshotID != "" {
+		var err error
+		restoreCtx, err = restoreVolumeContext(volCtx, options)
 		if err != nil {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
+	}
+
+	if !d.volLocks.TryAcquire(volumeId) {
+		return nil, status.Errorf(codes.Aborted, "CreateVolume: Volume %q is being used by another operation", volumeId)
+	}
+	defer d.volLocks.Release(volumeId)
+	requiredCap := req.CapacityRange.GetRequiredBytes()
+	d.volsLock.RLock()
+	capacity, exists := d.vols[volumeId]
+	d.volsLock.RUnlock()
+	if exists && capacity < requiredCap {
+		return nil, status.Errorf(codes.AlreadyExists, "Volume: %q, capacity bytes: %d", volumeId, capacity)
+	}
+
+	if restoreCtx != nil {
+		log.Info("restoring volume from snapshot", "volumeId", volumeId, "snapshotID", snapshotID)
 		if err := d.juicefs.RestoreSnapshot(ctx, snapshotID, sourceVolumeID, volumeId, subPath, secrets, restoreCtx); err != nil {
 			log.Error(err, "Failed to restore snapshot", "volumeId", volumeId, "snapshotID", snapshotID)
 			return nil, status.Errorf(codes.Internal, "Could not restore snapshot: %v", err)
 		}
+		volCtx[common.RestoredSubdirKey] = restoreCtx[common.RestoredSubdirKey]
+		delete(volCtx, common.ControllerQuotaSetKey)
 		log.Info("snapshot restored successfully", "volumeId", volumeId, "snapshotID", snapshotID)
 	}
 
@@ -200,7 +216,14 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 		log.Info("volume uses secretFinalizer, please enable provisioner in CSI Controller, not works in default mode.", "volumeId", volumeId)
 	}
 
-	if config.GlobalConfig.EnableSetQuota == nil || *config.GlobalConfig.EnableSetQuota {
+	d.volsLock.Lock()
+	d.vols[volumeId] = requiredCap
+	d.volsLock.Unlock()
+
+	volCtx["subPath"] = subPath
+	volCtx["capacity"] = strconv.FormatInt(requiredCap, 10)
+	// Only the publishing node or sidecar knows the effective subdir after restore.
+	if restoreCtx == nil && (config.GlobalConfig.EnableSetQuota == nil || *config.GlobalConfig.EnableSetQuota) {
 		if config.GlobalConfig.EnableControllerSetQuota == nil || *config.GlobalConfig.EnableControllerSetQuota {
 			if util.SupportQuotaPathCreate(true, config.BuiltinCeVersion) && util.SupportQuotaPathCreate(false, config.BuiltinEeVersion) {
 				volCtx[common.ControllerQuotaSetKey] = "true"
@@ -212,9 +235,6 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 			}
 		}
 	}
-
-	volCtx["subPath"] = subPath
-	volCtx["capacity"] = strconv.FormatInt(requiredCap, 10)
 
 	volume := csi.Volume{
 		VolumeId:      volumeId,

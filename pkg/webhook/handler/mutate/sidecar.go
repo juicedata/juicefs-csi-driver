@@ -144,6 +144,9 @@ func (s *SidecarMutate) mutate(ctx context.Context, pod *corev1.Pod, pair resour
 	if err != nil {
 		return
 	}
+	if err = jfsSetting.CheckRestoredSubdir(volCtx); err != nil {
+		return nil, err
+	}
 	mountPath := util.RandStringRunes(6)
 	if s.Serverless {
 		mountPath = pair.PVC.Name

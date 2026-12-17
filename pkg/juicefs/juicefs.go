@@ -18,13 +18,10 @@ package juicefs
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +29,6 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,12 +37,10 @@ import (
 	"k8s.io/klog/v2"
 	k8sexec "k8s.io/utils/exec"
 	"k8s.io/utils/mount"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	podmount "github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount"
-	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
@@ -58,10 +52,7 @@ const (
 	procMountInfoPath   = "/proc/self/mountinfo"
 )
 
-var (
-	jfsLog                 = klog.NewKlogr().WithName("juicefs")
-	restoreJobPollInterval = 2 * time.Second
-)
+var jfsLog = klog.NewKlogr().WithName("juicefs")
 
 // Interface of juicefs provider
 type Interface interface {
@@ -267,12 +258,18 @@ func (j *juicefs) JfsDeleteVol(ctx context.Context, volumeID string, subPath str
 		if err != nil {
 			return err
 		}
+		if pv.Spec.CSI == nil {
+			return fmt.Errorf("volume %s has no CSI source", volumeID)
+		}
 		volCtx = pv.Spec.CSI.VolumeAttributes
-		options = pv.Spec.MountOptions
+		options = config.VolumeMountOptions(volCtx, pv.Spec.MountOptions)
 	}
 	jfsSetting, err := j.genJfsSettings(ctx, volumeID, "", secrets, volCtx, options)
 	if err != nil {
 		return err
+	}
+	if volCtx[common.RestoredSubdirKey] != "" && !config.ByProcess && (jfsSetting.PV == nil || jfsSetting.PV.Spec.CSI == nil) {
+		return errors.New("cannot verify restored volume before deletion")
 	}
 	jfsSetting.SubPath = subPath
 	jfsSetting.MountPath = filepath.Join(config.TmpPodMountBase, jfsSetting.VolumeId)
@@ -289,6 +286,9 @@ func (j *juicefs) JfsMount(ctx context.Context, volumeID string, target string, 
 	}
 	jfsSetting, err := j.genJfsSettings(ctx, volumeID, target, secrets, volCtx, options)
 	if err != nil {
+		return nil, err
+	}
+	if err := jfsSetting.CheckRestoredSubdir(volCtx); err != nil {
 		return nil, err
 	}
 	appInfo, err := config.ParseAppInfo(volCtx)
@@ -811,7 +811,7 @@ func (j *juicefs) SetQuota(ctx context.Context, secrets map[string]string, jfsSe
 
 	var args, cmdArgs []string
 	if jfsSetting.IsCe {
-		args = []string{"quota", "set", fmt.Sprintf("'%s'", secrets["metaurl"]), "--path", quotaPath, "--capacity", strconv.FormatInt(cap, 10)}
+		args = []string{"quota", "set", secrets["metaurl"], "--path", quotaPath, "--capacity", strconv.FormatInt(cap, 10)}
 		cmdArgs = []string{config.CeCliPath, "quota", "set", "${metaurl}", "--path", quotaPath, "--capacity", strconv.FormatInt(cap, 10)}
 		if util.SupportQuotaPathCreate(true, config.BuiltinCeVersion) {
 			args = append(args, "--create")
@@ -832,26 +832,16 @@ func (j *juicefs) SetQuota(ctx context.Context, secrets map[string]string, jfsSe
 	for key, val := range jfsSetting.Envs {
 		envs = append(envs, fmt.Sprintf("%s=%s", key, val))
 	}
-	var err error
+	cli := config.CeCliPath
 	if !jfsSetting.IsCe {
-		var authRes string
-		authRes, err = j.AuthFs(ctx, secrets, jfsSetting, true)
+		authRes, err := j.AuthFs(ctx, secrets, jfsSetting, true)
 		if err != nil {
 			return errors.Wrap(err, authRes)
 		}
-		cmdStr := fmt.Sprintf("umask 000; %s %s", config.CliPath, strings.Join(args, " "))
-		quotaCmd := j.Exec.CommandContext(cmdCtx, "sh", "-c", cmdStr)
-		quotaCmd.SetEnv(envs)
-		res, err := quotaCmd.CombinedOutput()
-
-		if err == nil {
-			log.Info("quota set success", "output", string(res))
-		}
-		return wrapSetQuotaErr(string(res), err)
+		cli = config.CliPath
 	}
-
-	cmdStr := fmt.Sprintf("umask 000; %s %s", config.CeCliPath, strings.Join(args, " "))
-	quotaCmd := j.Exec.CommandContext(ctx, "sh", "-c", cmdStr)
+	argv := append([]string{"-c", `umask 000; exec "$@"`, "quota", cli}, args...)
+	quotaCmd := j.Exec.CommandContext(cmdCtx, "sh", argv...)
 	quotaCmd.SetEnv(envs)
 	res, err := quotaCmd.CombinedOutput()
 	if err == nil {
@@ -1004,442 +994,5 @@ func (j *juicefs) Status(ctx context.Context, metaUrl string) error {
 		return err
 	case err := <-done:
 		return err
-	}
-}
-
-func (j *juicefs) snapshotSourcePath(ctx context.Context, job *config.JfsSetting) (string, error) {
-	if j.K8sClient == nil {
-		return "", errors.New("Kubernetes client is required to resolve the snapshot source")
-	}
-	source := *job
-	pvs, err := j.K8sClient.ListPersistentVolumesByVolumeHandle(ctx, job.VolumeId)
-	if err != nil {
-		return "", err
-	}
-	pvs = slices.DeleteFunc(pvs, func(pv corev1.PersistentVolume) bool {
-		return pv.Spec.CSI.Driver != config.DriverName
-	})
-	if len(pvs) != 1 {
-		return "", fmt.Errorf("expected one JuiceFS PV for volume handle %q, found %d", job.VolumeId, len(pvs))
-	}
-	source.PV, source.PVC = &pvs[0], nil
-	if claim := source.PV.Spec.ClaimRef; claim != nil {
-		source.PVC, err = j.K8sClient.GetPersistentVolumeClaim(ctx, claim.Name, claim.Namespace)
-		if err != nil {
-			return "", err
-		}
-		if claim.UID != "" && source.PVC.UID != claim.UID {
-			return "", fmt.Errorf("claim UID changed for PV %s", source.PV.Name)
-		}
-	}
-
-	attrs := source.PV.Spec.CSI.VolumeAttributes
-	source.SubPath = attrs["subPath"]
-	if slices.Contains(strings.Split(source.SubPath, "/"), "..") {
-		return "", fmt.Errorf("invalid volume subPath %q", source.SubPath)
-	}
-	published, err := j.publishedSnapshotPath(ctx, source)
-	if err != nil {
-		return "", err
-	}
-	if published == "" {
-		published, err = snapshotVolumePath(source, slices.Concat(source.PV.Spec.MountOptions, strings.Split(attrs["mountOptions"], ",")), false)
-		if err != nil {
-			return "", err
-		}
-	}
-	if source.PVC != nil {
-		if err := j.checkSidecarSnapshotPath(ctx, source.PVC, published); err != nil {
-			return "", err
-		}
-	}
-	return published, nil
-}
-
-func (j *juicefs) publishedSnapshotPath(ctx context.Context, source config.JfsSetting) (string, error) {
-	pods, err := j.K8sClient.ListPod(ctx, config.Namespace, &metav1.LabelSelector{MatchLabels: map[string]string{common.PodTypeKey: common.PodTypeValue}}, nil)
-	if err != nil {
-		return "", err
-	}
-	var published string
-	for i := range pods {
-		pod := &pods[i]
-		for _, ref := range resource.GetAllRefKeys(*pod) {
-			if config.GetPVNameFromTarget(ref) != source.PV.Name {
-				continue
-			}
-			root, err := publishedMountRoot(util.GetMountOptionsOfPod(pod))
-			if err != nil {
-				return "", fmt.Errorf("mount root for pod %s: %w", pod.Name, err)
-			}
-			if pod.Annotations[common.JuicefsMountShareMode] != "" {
-				root = path.Join(root, source.SubPath)
-			} else if pod.Labels[common.PodUniqueIdLabelKey] != source.VolumeId {
-				return "", fmt.Errorf("cannot determine sharing mode of Mount Pod %s", pod.Name)
-			}
-			if published != "" && published != root {
-				return "", fmt.Errorf("published directories disagree for PV %s", source.PV.Name)
-			}
-			published = root
-			break
-		}
-	}
-	return published, nil
-}
-
-// CreateSnapshot creates a snapshot using JuiceFS CLI clone command via a Job
-func (j *juicefs) CreateSnapshot(ctx context.Context, snapshotID, sourceVolumeID string, secrets map[string]string, volCtx map[string]string) error {
-	log := util.GenLog(ctx, jfsLog, "CreateSnapshot")
-	if j.K8sClient == nil || len(secrets) == 0 {
-		return errors.New("snapshot requires Kubernetes and volume credentials")
-	}
-	jfsSetting, err := j.Settings(ctx, sourceVolumeID, sourceVolumeID, "", secrets, volCtx, nil)
-	if err != nil {
-		return errors.Wrap(err, "failed to get settings")
-	}
-	absolute, err := j.snapshotSourcePath(ctx, jfsSetting)
-	if err != nil {
-		return errors.Wrap(err, "failed to resolve snapshot source")
-	}
-	jobName := fmt.Sprintf("juicefs-snapshot-%s", snapshotID)
-	jfsSetting.SecretName = fmt.Sprintf("%s-secret", jobName)
-	jobBuilder := builder.NewJobBuilder(jfsSetting, 0)
-	job, err := jobBuilder.NewJobForSnapshotVolume(jobName, snapshotID, sourceVolumeID, absolute)
-	if err != nil {
-		return err
-	}
-	secret := jobBuilder.NewSecret()
-	_, err = j.K8sClient.CreateSecret(ctx, &secret)
-	if k8serrors.IsAlreadyExists(err) {
-		existing, err := j.K8sClient.GetSecret(ctx, secret.Name, secret.Namespace)
-		if err != nil {
-			return err
-		}
-		if err := jobBuilder.CheckSnapshotSecret(existing, sourceVolumeID); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return errors.Wrap(err, "failed to create snapshot secret")
-	}
-
-	log.Info("creating snapshot job", "jobName", jobName, "sourceVolume", sourceVolumeID, "snapshot", snapshotID)
-
-	// Create the job and wait for completion
-	_, err = j.K8sClient.CreateJob(ctx, job)
-	if err != nil {
-		if strings.Contains(err.Error(), "already exists") {
-			log.Info("snapshot job already exists, waiting for completion")
-		} else {
-			return errors.Wrap(err, "failed to create snapshot job")
-		}
-	}
-
-	// Wait for job to complete (with timeout)
-	log.Info("waiting for snapshot job to complete", "jobName", jobName)
-	timeout := time.After(120 * time.Second)
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-timeout:
-			return errors.New("snapshot job timed out after 120 seconds")
-		case <-ticker.C:
-			jobStatus, err := j.K8sClient.GetJob(ctx, jobName, config.Namespace)
-			if err != nil {
-				log.Info("waiting for job to be created", "jobName", jobName)
-				continue
-			}
-
-			if jobStatus.Status.Succeeded > 0 {
-				log.Info("snapshot job completed successfully", "jobName", jobName)
-				return nil
-			}
-
-			if jobStatus.Status.Failed > 0 {
-				pods, _ := j.K8sClient.ListPod(ctx, config.Namespace, &metav1.LabelSelector{
-					MatchLabels: map[string]string{"job": jobName},
-				}, nil)
-				if len(pods) > 0 {
-					logs, _ := j.K8sClient.GetPodLog(ctx, pods[0].Name, pods[0].Namespace, pods[0].Spec.Containers[0].Name)
-					log.Error(nil, "snapshot job failed", "logs", logs)
-				}
-				return errors.New("snapshot job failed")
-			}
-
-			log.Info("snapshot job still running", "jobName", jobName)
-		}
-	}
-}
-
-func snapshotArchiveRoot(ctx context.Context, secret *corev1.Secret, target *config.JfsSetting) (string, error) {
-	var saved config.JfsSetting
-	if err := saved.Load(string(secret.Data["jfsSettings"])); err != nil {
-		return "", fmt.Errorf("invalid settings in snapshot secret %s: %w", secret.Name, err)
-	}
-	if saved.VolumeId != target.VolumeId {
-		return "", fmt.Errorf("snapshot secret %s belongs to a different source volume", secret.Name)
-	}
-	if saved.IsCe != target.IsCe {
-		return "", errors.New("snapshot and target use different filesystem editions")
-	}
-	if saved.IsCe {
-		if saved.UUID == "" {
-			saved.Source = string(secret.Data["metaurl"])
-			if saved.Source == "" {
-				return "", errors.New("snapshot filesystem metadata URL is missing")
-			}
-			if !strings.Contains(saved.Source, "://") {
-				saved.Source = "redis://" + saved.Source
-			}
-			var err error
-			saved.UUID, err = config.GetJfsVolUUID(ctx, &saved)
-			if err != nil {
-				return "", errors.New("cannot identify the snapshot filesystem")
-			}
-		}
-		if saved.UUID == "" || saved.UUID != target.UUID {
-			return "", errors.New("snapshot and target must use the same JuiceFS filesystem")
-		}
-	}
-	// Older secrets stored the pre-expansion Job options. Snapshot Jobs had an empty MountPath.
-	saved.MountPath = ""
-	options := config.ReplaceMountPodTemplate(strings.Join(saved.Options, ","), saved)
-	return builder.SnapshotMountRoot(strings.Split(options, ",")), nil
-}
-
-// RestoreSnapshot restores a volume from a snapshot.
-// It waits for the restore Job to finish cloning the directory.
-func (j *juicefs) RestoreSnapshot(ctx context.Context, snapshotID, sourceVolumeID, targetVolumeID string, targetPath string, secrets map[string]string, volCtx map[string]string) error {
-	log := util.GenLog(ctx, jfsLog, "RestoreSnapshot")
-	log.Info("restoring volume from snapshot", "snapshotID", snapshotID, "sourceVolumeID", sourceVolumeID, "targetVolumeID", targetVolumeID)
-
-	if j.K8sClient == nil || len(secrets) == 0 {
-		return errors.New("restore requires Kubernetes and volume credentials")
-	}
-	jfsSetting, err := j.Settings(ctx, sourceVolumeID, sourceVolumeID, "", secrets, nil, nil)
-	if err != nil {
-		return errors.Wrap(err, "failed to get settings")
-	}
-
-	target := *jfsSetting
-	target.VolumeId, target.UniqueId, target.SubPath = targetVolumeID, targetVolumeID, targetPath
-	target.PV, target.PVC = nil, nil
-	if name, ns := volCtx[common.PVCNameKey], volCtx[common.PVCNamespaceKey]; name != "" && ns != "" {
-		target.PVC, err = j.K8sClient.GetPersistentVolumeClaim(ctx, name, ns)
-		if err != nil {
-			return errors.Wrap(err, "failed to get restore target PVC")
-		}
-	}
-	absolute, err := snapshotVolumePath(target, strings.Split(volCtx["mountOptions"], ","), target.PVC == nil)
-	if err != nil {
-		return errors.Wrap(err, "failed to resolve snapshot restore target")
-	}
-	jfsSetting.SecretName = fmt.Sprintf("juicefs-snapshot-%s-secret", snapshotID)
-	secret, err := j.K8sClient.GetSecret(ctx, jfsSetting.SecretName, jfsSetting.Attr.Namespace)
-	if err != nil {
-		return errors.Wrap(err, "failed to read snapshot secret")
-	}
-	archiveRoot, err := snapshotArchiveRoot(ctx, secret, jfsSetting)
-	if err != nil {
-		return err
-	}
-	targetPath, err = builder.RelativeSnapshotPath(archiveRoot, absolute)
-	if err != nil {
-		return errors.Wrap(err, "invalid restore target")
-	}
-	if slices.Contains(strings.Split(targetPath, "/"), ".snapshots") {
-		return errors.New("restore target is inside a snapshot archive directory")
-	}
-
-	jobName := builder.GenRestoreJobName(snapshotID, targetVolumeID)
-	jobBuilder := builder.NewRestoreJobBuilder(jfsSetting, archiveRoot)
-	job := jobBuilder.NewJobForRestore(jobName, snapshotID, sourceVolumeID, targetVolumeID, targetPath)
-	const identityKey = "juicefs.com/restore-operation"
-	identity := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
-		string(secret.UID), jfsSetting.UUID, snapshotID, sourceVolumeID, targetVolumeID, archiveRoot, absolute,
-	}, "\x00"))))
-	job.Annotations = map[string]string{identityKey: identity}
-	var legacyBuilder *builder.JobBuilder
-	matchesRestore := func(ctx context.Context, existing *batchv1.Job) (bool, error) {
-		if id, ok := existing.Annotations[identityKey]; ok {
-			return id == identity, nil
-		}
-		script := jobBuilder.LegacyRestoreScript(existing, snapshotID, sourceVolumeID, targetVolumeID, targetPath)
-		if script == "" {
-			return false, nil
-		}
-		if jobBuilder.MatchesLegacyMount(script) {
-			return true, nil
-		}
-		if legacyBuilder == nil {
-			// Older drivers rendered the restore Job using the target volume's settings.
-			setting, err := j.parseVolumeSettings(ctx, targetVolumeID, targetVolumeID, jfsSetting.UUID, secrets, nil, nil)
-			if err != nil {
-				return false, errors.Wrap(err, "failed to get legacy restore settings")
-			}
-			if err := config.GenPodAttrWithCfg(setting, nil, true); err != nil {
-				return false, err
-			}
-			legacyBuilder = builder.NewRestoreJobBuilder(setting, archiveRoot)
-		}
-		return legacyBuilder.MatchesLegacyMount(script), nil
-	}
-	legacyName := "juicefs-restore-" + snapshotID
-	legacy, err := j.K8sClient.GetJob(ctx, legacyName, job.Namespace)
-	if err != nil && !k8serrors.IsNotFound(err) {
-		return err
-	}
-	var reuseLegacy bool
-	if err == nil {
-		reuseLegacy, err = matchesRestore(ctx, legacy)
-		if err != nil {
-			return err
-		}
-	}
-	if reuseLegacy {
-		if legacy.Status.Succeeded > 0 {
-			return nil
-		}
-		jobName = legacyName
-	} else {
-		_, err = j.K8sClient.CreateJob(ctx, job)
-		if err != nil && !k8serrors.IsAlreadyExists(err) {
-			return errors.Wrap(err, "failed to create restore job")
-		}
-	}
-
-	// Wait for job to complete (with timeout)
-	log.Info("waiting for restore job to complete", "jobName", jobName)
-	waitCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(restoreJobPollInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-waitCtx.Done():
-			return errors.Wrap(waitCtx.Err(), "waiting for restore job to complete")
-		case <-ticker.C:
-			jobStatus, err := j.K8sClient.GetJob(waitCtx, jobName, job.Namespace)
-			if err != nil {
-				if k8serrors.IsNotFound(err) {
-					return errors.Errorf("restore job %s not found", jobName)
-				}
-				log.Error(err, "failed to get restore job, retrying", "jobName", jobName)
-				continue
-			}
-
-			matches, err := matchesRestore(waitCtx, jobStatus)
-			if err != nil {
-				return err
-			}
-			if !matches {
-				return errors.New("existing restore Job has a different source or destination")
-			}
-			if resource.IsJobCompleted(jobStatus) || jobStatus.Status.Succeeded > 0 {
-				log.Info("restore job completed successfully", "jobName", jobName)
-				return nil
-			}
-
-			if jobStatus.DeletionTimestamp != nil {
-				return errors.Errorf("restore job %s is being deleted", jobName)
-			}
-
-			if resource.IsJobFailed(jobStatus) {
-				var logs string
-				pods, _ := j.K8sClient.ListPod(waitCtx, job.Namespace, &metav1.LabelSelector{
-					MatchLabels: map[string]string{"job": jobName},
-				}, nil)
-				for i := range pods {
-					if len(pods[i].Spec.Containers) == 0 {
-						continue
-					}
-					if jobStatus.UID != "" && len(pods[i].OwnerReferences) > 0 && !metav1.IsControlledBy(&pods[i], jobStatus) {
-						continue
-					}
-					if podLogs, _ := j.K8sClient.GetPodLog(waitCtx, pods[i].Name, pods[i].Namespace, pods[i].Spec.Containers[0].Name); podLogs != "" {
-						logs = podLogs
-						break
-					}
-				}
-				log.Error(nil, "restore job failed", "jobName", jobName, "logs", logs)
-
-				delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-				if delErr := j.K8sClient.DeleteJobWithUID(delCtx, jobName, job.Namespace, jobStatus.UID); delErr != nil {
-					if k8serrors.IsConflict(delErr) {
-						log.Info("failed restore job was already replaced, skipping cleanup", "jobName", jobName, "uid", jobStatus.UID)
-					} else if !k8serrors.IsNotFound(delErr) {
-						log.Error(delErr, "failed to delete failed restore job", "jobName", jobName)
-					}
-				}
-				delCancel()
-
-				if logs != "" {
-					return errors.Errorf("restore job failed: %s", logs)
-				}
-				return errors.New("restore job failed")
-			}
-
-			log.Info("restore job still running", "jobName", jobName)
-		}
-	}
-}
-
-// DeleteSnapshot deletes a snapshot from parent-level storage
-func (j *juicefs) DeleteSnapshot(ctx context.Context, snapshotID, sourceVolumeID string, secrets map[string]string) error {
-	log := util.GenLog(ctx, jfsLog, "DeleteSnapshot")
-	log.Info("deleting snapshot", "snapshotID", snapshotID, "sourceVolumeID", sourceVolumeID)
-	// Get proper JfsSetting using Settings method
-	jfsSetting, err := j.Settings(ctx, sourceVolumeID, sourceVolumeID, "", secrets, nil, nil)
-	if err != nil {
-		return errors.Wrap(err, "failed to get settings")
-	}
-
-	// Use JobBuilder to create snapshot job
-	jobName := fmt.Sprintf("juicefs-delete-%s", snapshotID)
-	// reuse snapshot secret
-	jfsSetting.SecretName = fmt.Sprintf("juicefs-snapshot-%s-secret", snapshotID)
-	jobBuilder := builder.NewJobBuilder(jfsSetting, 0)
-	job := jobBuilder.NewJobForDeleteSnapshot(jobName, snapshotID, sourceVolumeID)
-
-	// ensure secret exists
-	if _, err = j.K8sClient.GetSecret(ctx, jfsSetting.SecretName, config.Namespace); err != nil {
-		// secret not found, may be already deleted, skip delete
-		if k8serrors.IsNotFound(err) {
-			return nil
-		}
-		return errors.Wrap(err, "failed to get delete snapshot secret")
-	}
-
-	log.Info("creating delete job", "jobName", jobName, "sourceVolume", sourceVolumeID, "snapshot", snapshotID)
-	_, err = j.K8sClient.CreateJob(ctx, job)
-	if err != nil {
-		if strings.Contains(err.Error(), "already exists") {
-			log.Info("delete job already exists, waiting for completion", "jobName", jobName)
-		} else {
-			return errors.Wrap(err, "failed to create delete job")
-		}
-	}
-	// Wait for job to complete (with timeout)
-	log.Info("waiting for delete job to complete", "jobName", jobName)
-	timeout := time.After(120 * time.Second)
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-timeout:
-			return errors.New("delete snapshot job timed out after 120 seconds")
-		case <-ticker.C:
-			jobStatus, err := j.K8sClient.GetJob(ctx, jobName, config.Namespace)
-			if err != nil {
-				continue
-			}
-			if jobStatus.Status.Succeeded > 0 {
-				log.Info("delete snapshot job completed successfully", "jobName", jobName)
-				return client.IgnoreNotFound(j.K8sClient.DeleteSecret(ctx, fmt.Sprintf("juicefs-snapshot-%s-secret", snapshotID), config.Namespace))
-			}
-		}
 	}
 }

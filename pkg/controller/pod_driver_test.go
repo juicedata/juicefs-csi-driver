@@ -1217,3 +1217,22 @@ var _ = Describe("pod handler", Ordered, func() {
 		})
 	})
 })
+
+func TestSharedPodRecoveryPreservesSpec(t *testing.T) {
+	old := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = old })
+	config.GlobalConfig = &config.Config{MountPodPatch: []config.MountPodPatch{{PVCSelector: &config.PVCSelector{MatchName: "only-c"}, MountOptions: []string{"debug"}}}}
+	pod := readyPod.DeepCopy()
+	pod.Annotations[common.JuicefsMountShareMode] = "fsShareMount"
+	second := "/poddir/uid-2/volumes/kubernetes.io~csi/other/mount"
+	pod.Annotations[util.GetReferenceKey(second)] = second
+	before := pod.DeepCopy()
+	driver := &PodDriver{}
+	hash, err := driver.recoveryHash(t.Context(), pod)
+	if err != nil || hash != pod.Labels[common.PodJuiceHashLabelKey] {
+		t.Fatalf("recovery hash = %q, err = %v", hash, err)
+	}
+	if err := driver.applyConfigPatch(t.Context(), pod); err != nil || !reflect.DeepEqual(before, pod) {
+		t.Fatalf("shared mount changed during recovery: %v", err)
+	}
+}

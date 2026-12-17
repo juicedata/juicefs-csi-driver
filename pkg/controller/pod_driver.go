@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -350,12 +351,10 @@ func (p *PodDriver) podCompleteHandler(ctx context.Context, pod *corev1.Pod) (Re
 	}
 	log := util.GenLog(ctx, podDriverLog, "podCompleteHandler")
 
-	setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
+	hashVal, err := p.recoveryHash(ctx, pod)
 	if err != nil {
-		log.Error(err, "gen setting error")
 		return Result{}, err
 	}
-	hashVal := setting.HashVal
 
 	unlock, err := config.LockPod(ctx, config.GetPodLockKey(pod, hashVal))
 	if err != nil {
@@ -523,12 +522,11 @@ func (p *PodDriver) podDeletedHandler(ctx context.Context, pod *corev1.Pod) (Res
 	refs := podmount.GetRef(pod)
 	var hashVal string
 	if refs != 0 {
-		setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
+		var err error
+		hashVal, err = p.recoveryHash(ctx, pod)
 		if err != nil {
-			log.Error(err, "gen setting error")
 			return Result{}, err
 		}
-		hashVal = setting.HashVal
 	}
 
 	unlock, err := config.LockPod(ctx, config.GetPodLockKey(pod, hashVal))
@@ -991,9 +989,24 @@ func (p *PodDriver) CleanUpCache(ctx context.Context, pod *corev1.Pod) {
 	}
 }
 
+func (p *PodDriver) recoveryHash(ctx context.Context, pod *corev1.Pod) (string, error) {
+	setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
+	if errors.Is(err, config.ErrAmbiguousMountPod) {
+		// Recover the existing shared mount without applying one consumer's settings to all others.
+		return pod.Labels[common.PodJuiceHashLabelKey], nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return setting.HashVal, nil
+}
+
 func (p *PodDriver) applyConfigPatch(ctx context.Context, pod *corev1.Pod) error {
 	log := util.GenLog(ctx, podDriverLog, "applyConfigPatch")
 	setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
+	if errors.Is(err, config.ErrAmbiguousMountPod) {
+		return nil
+	}
 	if err != nil {
 		log.Error(err, "gen setting error")
 		return err

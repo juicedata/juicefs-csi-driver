@@ -819,15 +819,10 @@ func safeReNew(setting *config.JfsSetting, pod *corev1.Pod, pvc *corev1.Persiste
 	return setting.ReNew(pod, pvc, pv, custSecret)
 }
 
-func (api *API) previewMountPodUpgrade(
-	ctx context.Context, pod *corev1.Pod, pvc *corev1.PersistentVolumeClaim, pv *corev1.PersistentVolume,
+func previewMountPodUpgrade(
+	pod *corev1.Pod, pvc *corev1.PersistentVolumeClaim, pv *corev1.PersistentVolume,
 	secret, custSecret *corev1.Secret, node *corev1.Node,
 ) (setting *config.JfsSetting, targetPod *corev1.Pod, targetSecret *corev1.Secret, err error) {
-	globalConfigMu.Lock()
-	defer globalConfigMu.Unlock()
-	if err := config.LoadFromConfigMap(ctx, api.client); err != nil && !k8serrors.IsNotFound(err) {
-		return nil, nil, nil, fmt.Errorf("load config error: %w", err)
-	}
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("preview upgrade for pod %s panicked: %v", pod.Name, r)
@@ -916,8 +911,7 @@ func newDiffResourceIndex(pvs []corev1.PersistentVolume, pvcs []corev1.Persisten
 	return idx
 }
 
-func (idx *diffResourceIndex) lookup(pod *corev1.Pod) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, *corev1.Secret, *corev1.Secret, *corev1.Node) {
-	pvName := config.MountPodPVName(pod)
+func (idx *diffResourceIndex) lookup(pod *corev1.Pod, pvName string) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, *corev1.Secret, *corev1.Secret, *corev1.Node) {
 	pv := idx.pvMap[pvName]
 	pvc := idx.pvcMap[pvName]
 	uniqueId := pod.Labels[common.PodUniqueIdLabelKey]
@@ -926,7 +920,7 @@ func (idx *diffResourceIndex) lookup(pod *corev1.Pod) (*corev1.PersistentVolume,
 	}
 	pvcSecret := idx.secretMap[uniqueId]
 	var custSecret *corev1.Secret
-	if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
+	if pv != nil && (pvName == uniqueId || pv.Spec.ClaimRef != nil) && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
 		ref := pv.Spec.CSI.NodePublishSecretRef
 		if ref.Namespace != "" {
 			custSecret = idx.custSecretByNSName[ref.Namespace+"/"+ref.Name]
@@ -961,7 +955,11 @@ func (api *API) listPodsNeedingUpgrade(ctx context.Context, mountPods []corev1.P
 	needUpdatePods := make([]corev1.Pod, 0)
 	for _, pod := range mountPods {
 		po := pod
-		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po)
+		pvName := config.MountPodPVName(&po)
+		if pvName == "" {
+			continue
+		}
+		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po, pvName)
 
 		newSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
@@ -992,9 +990,16 @@ func (api *API) getMountPodDiff() gin.HandlerFunc {
 			return
 		}
 		pod := rawPod.DeepCopy()
+		globalConfigMu.Lock()
+		defer globalConfigMu.Unlock()
+		if err := config.LoadFromConfigMap(c, api.client); err != nil && !k8serrors.IsNotFound(err) {
+			c.String(500, "load config error: %v", err)
+			return
+		}
 		pvName := config.MountPodPVName(pod)
 		if pvName == "" {
-			pvName = pod.Labels[common.PodUniqueIdLabelKey]
+			c.String(409, "cannot determine a PV for mount pod %s", pod.Name)
+			return
 		}
 
 		var pv *corev1.PersistentVolume
@@ -1056,7 +1061,7 @@ func (api *API) getMountPodDiff() gin.HandlerFunc {
 			}
 		}
 
-		newSetting, targetPod, targetSecret, err := api.previewMountPodUpgrade(c, pod, pvc, pv, pvcSecret, custSecret, node)
+		newSetting, targetPod, targetSecret, err := previewMountPodUpgrade(pod, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
 			c.String(500, "%v", err)
 			return
@@ -1076,7 +1081,11 @@ func GenPodDiffs(mountPods []corev1.Pod, shouldDiff bool, pvs []corev1.Persisten
 	var podDiffs []PodDiff
 	for _, pod := range mountPods {
 		po := pod
-		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po)
+		pvName := config.MountPodPVName(&po)
+		if pvName == "" {
+			continue
+		}
+		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po, pvName)
 
 		newSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {

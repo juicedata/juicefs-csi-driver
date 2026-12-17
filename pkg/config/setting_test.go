@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/klog/v2"
 
@@ -843,9 +844,21 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 	assert.Equal(t, "matched-node", setting.Attr.Labels["patch"])
 
 	other := strings.Replace(target, "/pv-a/", "/pv-b/", 1)
+	mountPod.Annotations["example.com/previous-target"] = other
+	assert.NoError(t, setting.ReNew(mountPod, nil, setting.PV, nil))
 	mountPod.Annotations[util.GetReferenceKey(other)] = other
 	err = setting.ReNew(mountPod, nil, setting.PV, nil)
 	assert.ErrorContains(t, err, "references to multiple PVs")
+	GlobalConfig.MountPodPatch = []MountPodPatch{{PVCSelector: &PVCSelector{MatchName: "only-a"}, MountOptions: []string{"subdir=/team"}}}
+	assert.Empty(t, MountPodPVName(mountPod))
+	_, err = GenSettingAttrWithMountPod(t.Context(), client, mountPod)
+	assert.ErrorContains(t, err, "references to multiple PVs")
+	GlobalConfig.MountPodPatch = nil
+	want := "pv-a"
+	if util.GetReferenceKey(other) < util.GetReferenceKey(target) {
+		want = "pv-b"
+	}
+	assert.Equal(t, want, MountPodPVName(mountPod))
 }
 
 func Test_genCacheDirs(t *testing.T) {
@@ -2316,6 +2329,61 @@ func TestSharedMountHashForVolumeSubdir(t *testing.T) {
 			assert.Equal(t, first, second)
 		} else {
 			assert.NotEqual(t, first, second)
+		}
+	}
+}
+
+func TestSharedPodRenewVolumeAttributeSubdir(t *testing.T) {
+	oldFS, oldSC, old := FSShareMount, StorageClassShareMount, GlobalConfig
+	t.Cleanup(func() { FSShareMount, StorageClassShareMount, GlobalConfig = oldFS, oldSC, old })
+	FSShareMount, StorageClassShareMount, GlobalConfig = false, false, &Config{}
+	target := "/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/pv-a/mount"
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "system", Name: "shared",
+		Labels:      map[string]string{common.PodUniqueIdLabelKey: "fs"},
+		Annotations: map[string]string{common.UniqueId: "fs", common.JuicefsMountShareMode: "fsShareMount", util.GetReferenceKey(target): target},
+	}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Command: []string{"sh", "-c", "exec /sbin/mount.juicefs fs /jfs/fs -o subdir=/team"}}}}}
+	pv := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-a"}}
+	pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{VolumeHandle: "vol", VolumeAttributes: map[string]string{"mountOptions": "debug,subdir=/team", "subPath": "vol"}}
+	pv.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany}
+	pv.Spec.MountOptions = []string{"cache-size=1024"}
+	saved := JfsSetting{Options: []string{"subdir=/team"}, Attr: &PodAttr{}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: "juicefs-fs-secret"}, Data: map[string][]byte{"jfsSettings": []byte(saved.String())}}
+	for _, objects := range [][]runtime.Object{{pv}, {pv, secret}} {
+		client := &k8sclient.K8sClient{Interface: fake.NewSimpleClientset(objects...)}
+		got, err := GenSettingAttrWithMountPod(t.Context(), client, pod)
+		if assert.NoError(t, err) {
+			assert.ElementsMatch(t, []string{"ro", "debug", "subdir=/team", "cache-size=1024"}, got.Options)
+		}
+	}
+	delete(pod.Annotations, util.GetReferenceKey(target))
+	pod.Annotations["example.com/previous-target"] = target
+	assert.Empty(t, MountPodPVName(pod))
+}
+
+func TestMergeMountOptionsIsolation(t *testing.T) {
+	patch := make([]string, 1, 3)
+	patch[0] = "subdir=/team"
+	merged := mergeMountOptions([]string{"subdir=/old", "debug"}, patch)
+	assert.Equal(t, []string{"subdir=/team", "debug"}, merged)
+	merged[0] = "changed"
+	assert.Equal(t, []string{"subdir=/team", "", ""}, patch[:3])
+	assert.Equal(t, []string{}, mergeMountOptions(nil, nil))
+}
+
+func TestRestoredVolumeQuotaPath(t *testing.T) {
+	for _, tc := range []struct {
+		opts []string
+		want string
+	}{
+		{nil, "data"},
+		{[]string{"subdir=/team data", "debug"}, "/team data/data"},
+		{[]string{"debug,subdir=/team"}, "/team/data"},
+		{[]string{"subdir=/first", "subdir=/team/${VOLUME_ID}"}, "/team/pv/data"},
+	} {
+		setting := JfsSetting{VolumeId: "pv", Options: tc.opts, SubPath: "data"}
+		if got := setting.QuotaPath(); got != tc.want {
+			t.Errorf("QuotaPath() = %q, want %q", got, tc.want)
 		}
 	}
 }

@@ -868,7 +868,19 @@ func getMountOptions(cmd []string) []string {
 	if len(cmd) < 3 {
 		return nil
 	}
-	mountCmds := strings.Fields(cmd[2])
+	line := strings.TrimSpace(cmd[2])
+	line = line[strings.LastIndexByte(line, '\n')+1:]
+	if _, arg, ok := strings.Cut(line, " -o '"); ok {
+		if !strings.HasSuffix(arg, "'") {
+			return nil
+		}
+		value := strings.TrimSuffix(arg, "'")
+		if strings.Contains(strings.ReplaceAll(value, "'\\''", ""), "'") {
+			return nil
+		}
+		return strings.Split(strings.ReplaceAll(value, "'\\''", "'"), ",")
+	}
+	mountCmds := strings.Fields(line)
 	// not valid cmd
 	if len(mountCmds) < 3 {
 		return nil
@@ -1013,9 +1025,9 @@ func EnsureSnapshotHandle(snapshotId, sourceVolumeId string) string {
 }
 
 func ParseSnapshotHandle(snapshotHandle string) (snapshotId string, sourceVolumeId string, err error) {
-	parts := strings.SplitN(snapshotHandle, "|", 2)
-	if len(parts) != 2 {
+	snapshotId, sourceVolumeId, ok := strings.Cut(snapshotHandle, "|")
+	if !ok || snapshotId == "" || sourceVolumeId == "" {
 		return "", "", fmt.Errorf("invalid snapshot ID format: %s, expected format: snapshot-uid|source-volume-id", snapshotHandle)
 	}
-	return parts[0], parts[1], nil
+	return snapshotId, sourceVolumeId, nil
 }
