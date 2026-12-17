@@ -565,11 +565,36 @@ func (r *JobBuilder) jobMountCommand(opts []string, optionsArg int) (string, str
 	return cmd, strings.ReplaceAll(strings.Join(options, ","), "$", "$$")
 }
 
+// A failed directory test can mean a lookup error. Only ENOENT makes deletion idempotent.
+const deleteDirectory = `
+check_path() {
+    dir=$PWD
+    for part in ${1#"$PWD"/}; do
+        case "$part" in ""|.|..) exit 1 ;; esac
+        dir=$dir/$part
+        if kind=$(LC_ALL=C stat -c %F "$dir" 2>&1); then
+            [ "$kind" = directory ] && continue
+        else
+            case "$kind" in *": No such file or directory") exit 0 ;; esac
+        fi
+        echo "Cannot delete $dir: $kind" >&2
+        exit 1
+    done
+    [ "$dir" = "$1" ] && [ "$dir" != "$PWD" ] || exit 1
+}
+
+set -f
+IFS=/
+check_path "$1"
+"$3" rmr "$1" || true
+check_path "$1"
+rm -rf "$1"`
+
 func (r *JobBuilder) deletionJob(job *batchv1.Job, opts []string, cli, relative string) *batchv1.Job {
 	mountCmd, options := r.jobMountCommand(opts, 2)
 	cmd := strings.Join([]string{r.genInitCommand(), "set -ex", mountCmd, "sleep 2",
-		`if [ -d "$1" ]; then "$3" rmr "$1" || rm -rf "$1"; fi`,
-		"umount /mnt/jfs -l && rmdir /mnt/jfs || true"}, "\n")
+		`trap 'cd / && umount /mnt/jfs -l && rmdir /mnt/jfs || true' EXIT`,
+		"cd /mnt/jfs", "grep -q ' /mnt/jfs ' /proc/self/mountinfo", deleteDirectory}, "\n")
 	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "delete", snapshotJobPath(relative), options, cli}
 	return job
 }

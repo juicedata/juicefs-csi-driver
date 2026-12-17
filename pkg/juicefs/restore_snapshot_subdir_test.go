@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -437,4 +438,62 @@ func TestRestoreOutsideSnapshotMount(t *testing.T) {
 	for _, act := range c.Actions() {
 		require.False(t, act.Matches("create", "jobs"))
 	}
+}
+
+func TestDeleteSnapshotRetriesFailedJob(t *testing.T) {
+	driver, client := newTestJuicefsForRestore(t)
+	ctx := t.Context()
+	secrets := client.CoreV1().Secrets(config.Namespace)
+	const name = "juicefs-snapshot-" + testSnapshotID + "-secret"
+	attempts := 0
+	client.PrependReactor("create", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
+		job := a.(ktesting.CreateAction).GetObject().(*batchv1.Job)
+		attempts++
+		if attempts == 1 {
+			job.UID = "failed-delete"
+			failJob(job)
+		} else {
+			completeJob(job)
+		}
+		return false, nil, nil
+	})
+	client.PrependReactor("delete", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
+		pre := a.(ktesting.DeleteAction).GetDeleteOptions().Preconditions
+		require.NotNil(t, pre)
+		require.NotNil(t, pre.UID)
+		require.Equal(t, "failed-delete", string(*pre.UID))
+		return false, nil, nil
+	})
+	remove := func() error {
+		return driver.DeleteSnapshot(ctx, testSnapshotID, testSourceVol, map[string]string{"name": "jfs"})
+	}
+	require.ErrorContains(t, remove(), "job failed")
+	_, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, remove())
+	require.Equal(t, 2, attempts)
+	_, err = secrets.Get(ctx, name, metav1.GetOptions{})
+	require.True(t, k8serrors.IsNotFound(err))
+}
+
+func TestDeleteSnapshotRejectsLegacySuccess(t *testing.T) {
+	driver, client := newTestJuicefsForRestore(t)
+	ctx := t.Context()
+	secrets := client.CoreV1().Secrets(config.Namespace)
+	const name = "juicefs-snapshot-" + testSnapshotID + "-secret"
+	secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	legacy := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name:      "juicefs-delete-" + testSnapshotID,
+		Namespace: config.Namespace,
+		Annotations: map[string]string{
+			"juicefs.com/snapshot-operation": operationID("delete", string(secret.UID), "test-fs", testSnapshotID, testSourceVol, "/"),
+		},
+	}}
+	completeJob(legacy)
+	_, err = client.BatchV1().Jobs(config.Namespace).Create(ctx, legacy, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.ErrorContains(t, driver.DeleteSnapshot(ctx, testSnapshotID, testSourceVol, map[string]string{"name": "test-fs"}), "different source or destination")
+	_, err = secrets.Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
 }

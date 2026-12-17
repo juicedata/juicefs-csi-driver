@@ -125,10 +125,13 @@ func (j *juicefs) waitForSnapshotJob(ctx context.Context, namespace, jobName, op
 		}
 
 		if resource.IsJobFailed(jobStatus) {
-			if operation != "restore" {
-				return errors.Errorf("%s job failed", operation)
+			switch operation {
+			case "restore":
+				return j.handleRestoreFailure(waitCtx, jobStatus)
+			case "juicefs-delete-snapshot":
+				j.cleanupFailedSnapshotJob(waitCtx, jobStatus)
 			}
-			return j.handleRestoreFailure(waitCtx, jobStatus)
+			return errors.Errorf("%s job failed", operation)
 		}
 
 		log.Info("job still running", "jobName", jobName)
@@ -156,18 +159,27 @@ func (j *juicefs) handleRestoreFailure(ctx context.Context, job *batchv1.Job) er
 	}
 	log.Error(nil, "restore job failed", "jobName", jobName, "logs", logs)
 
-	delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer delCancel()
-	if delErr := j.K8sClient.DeleteJobWithUID(delCtx, jobName, namespace, job.UID); delErr != nil {
-		if k8serrors.IsConflict(delErr) {
-			log.Info("failed restore job was already replaced, skipping cleanup", "jobName", jobName, "uid", job.UID)
-		} else if !k8serrors.IsNotFound(delErr) {
-			log.Error(delErr, "failed to delete failed restore job", "jobName", jobName)
-		}
-	}
+	j.cleanupFailedSnapshotJob(ctx, job)
 
 	if logs != "" {
 		return errors.Errorf("restore job failed: %s", logs)
 	}
 	return errors.New("restore job failed")
+}
+
+func (j *juicefs) cleanupFailedSnapshotJob(ctx context.Context, job *batchv1.Job) {
+	if job.UID == "" {
+		return
+	}
+	jobName, namespace := job.Name, job.Namespace
+	log := util.GenLog(ctx, jfsLog, job.Labels["app"])
+	delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer delCancel()
+	if delErr := j.K8sClient.DeleteJobWithUID(delCtx, jobName, namespace, job.UID); delErr != nil {
+		if k8serrors.IsConflict(delErr) {
+			log.Info("failed job was already replaced, skipping cleanup", "jobName", jobName, "uid", job.UID)
+		} else if !k8serrors.IsNotFound(delErr) {
+			log.Error(delErr, "could not clean up failed job", "jobName", jobName)
+		}
+	}
 }

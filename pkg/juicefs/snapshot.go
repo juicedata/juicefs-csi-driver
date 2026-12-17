@@ -149,7 +149,8 @@ func (j *juicefs) DeleteSnapshot(ctx context.Context, snapshotID, sourceVolumeID
 		return err
 	}
 	job := builder.NewRestoreJobBuilder(setting, root).NewJobForDeleteSnapshot("juicefs-delete-"+snapshotID, snapshotID, sourceVolumeID)
-	id := operationID("delete", string(secret.UID), setting.UUID, snapshotID, sourceVolumeID, root)
+	// Older delete Jobs could succeed without checking whether the archive was removed.
+	id := operationID("delete-v2", string(secret.UID), setting.UUID, snapshotID, sourceVolumeID, root)
 	if err := j.runSnapshotJob(ctx, job, id); err != nil {
 		return err
 	}
