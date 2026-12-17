@@ -247,6 +247,34 @@ func TestLockPodRespectsContextCancel(t *testing.T) {
 	}
 }
 
+func TestSnapshotSubdirBeforePublication(t *testing.T) {
+	node := &metav1.LabelSelector{MatchLabels: map[string]string{"pool": "worker"}}
+	conditional := MountPodPatch{NodeSelector: node, MountOptions: []string{"subdir=/workers"}}
+	global := MountPodPatch{MountOptions: []string{"subdir=/fixed"}}
+	for _, tc := range []struct {
+		name            string
+		patches         []MountPodPatch
+		want, errorText string
+	}{
+		{"different nodes", []MountPodPatch{conditional}, "", "publishing node"},
+		{"same selector replaced", []MountPodPatch{global, conditional, {NodeSelector: node, MountOptions: global.MountOptions}}, "/fixed", ""},
+		{"fixed for every node", []MountPodPatch{conditional, global}, "/fixed", ""},
+		{"mount template", []MountPodPatch{{MountOptions: []string{"subdir=/x${MOUNT_POINT}"}}}, "", "MOUNT_POINT"},
+		{"unrelated template", []MountPodPatch{{MountOptions: []string{"cache-dir=${MOUNT_POINT}"}}}, "/", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{MountPodPatch: tc.patches}
+			root, err := cfg.SnapshotSubdir(JfsSetting{}, nil, false)
+			if tc.errorText != "" {
+				assert.ErrorContains(t, err, tc.errorText)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, root)
+		})
+	}
+}
+
 func TestGenMountPodPatch(t *testing.T) {
 	testCases := []struct {
 		name          string

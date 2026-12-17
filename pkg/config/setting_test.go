@@ -2274,3 +2274,19 @@ func TestGenHashOfSetting(t *testing.T) {
 		})
 	}
 }
+
+func TestMountPodHashKeepsCallerOrder(t *testing.T) {
+	options := []string{"subdir=/z", "subdir=/a"}
+	attr := &PodAttr{Env: []corev1.EnvVar{{Name: "Z"}, {Name: "A"}}}
+	s := JfsSetting{Options: options, Attr: attr, VolumeId: "volume"}
+	hash := GenHashOfSetting(klog.NewKlogr(), s)
+	assert.Equal(t, []string{"subdir=/z", "subdir=/a"}, s.Options)
+	assert.Equal(t, "Z", s.Attr.Env[0].Name)
+	s.SetMountPodHash()
+	assert.Equal(t, hash, s.HashVal)
+	assert.Equal(t, "volume", s.VolumeId)
+	assert.Equal(t, []string{"subdir=/a", "subdir=/z"}, s.Options)
+	assert.Equal(t, "A", s.Attr.Env[0].Name)
+	assert.Equal(t, []string{"subdir=/z", "subdir=/a"}, options)
+	assert.Equal(t, "Z", attr.Env[0].Name)
+}

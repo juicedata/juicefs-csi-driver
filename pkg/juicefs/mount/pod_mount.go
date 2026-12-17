@@ -80,8 +80,8 @@ func NewPodMount(client *k8sclient.K8sClient, mounter k8sMount.SafeFormatAndMoun
 
 func (p *PodMount) JMount(ctx context.Context, appInfo *jfsConfig.AppInfo, jfsSetting *jfsConfig.JfsSetting) error {
 	p.log = util.GenLog(ctx, p.log, "JMount")
-	hashVal := jfsConfig.GenHashOfSetting(p.log, *jfsSetting)
-	jfsSetting.HashVal = hashVal
+	jfsSetting.SetMountPodHash()
+	hashVal := jfsSetting.HashVal
 	jfsSetting.UpgradeUUID = string(uuid.NewUUID())
 	var podName string
 	var err error

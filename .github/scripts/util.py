@@ -225,6 +225,23 @@ def get_mount_pods(volume_id):
     return pods
 
 
+def get_workload_mount_pod(volume_id, workload):
+    apps = [pod for pod in workload.get_pods() if pod.metadata.deletion_timestamp is None]
+    if len(apps) != 1 or not apps[0].metadata.uid:
+        raise ValueError("Expected one live workload pod with a UID for {}".format(workload.deployment))
+    app = apps[0]
+    ref = "/pods/{}/volumes/kubernetes.io~csi/".format(app.metadata.uid)
+    matches = [
+        pod for pod in get_mount_pods(volume_id).items
+        if pod.metadata.deletion_timestamp is None
+        and any(key.startswith("juicefs-") and ref in value
+                for key, value in (pod.metadata.annotations or {}).items())
+    ]
+    if len(matches) != 1:
+        raise Exception("Expected one mount pod for {}, found {}".format(app.metadata.name, len(matches)))
+    return matches[0]
+
+
 def get_voldel_job(volume_id):
     hash_object = hashlib.sha256(volume_id.encode('utf-8'))
     hash_value = hash_object.hexdigest()[:16]

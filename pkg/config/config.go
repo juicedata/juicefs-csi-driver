@@ -22,6 +22,9 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
+	"path"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,6 +281,68 @@ type MountPodPatch struct {
 	Env                           []corev1.EnvVar              `json:"env,omitempty"`
 	InitContainers                []corev1.Container           `json:"initContainers,omitempty"`
 	MountOptions                  []string                     `json:"mountOptions,omitempty"`
+}
+
+func SubdirOption(option string) (string, bool) {
+	key, value, ok := strings.Cut(option, "=")
+	return strings.TrimSpace(value), ok && strings.TrimSpace(key) == "subdir"
+}
+
+func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC bool) (string, error) {
+	// A snapshot can outlive a publication or be restored before a target node exists.
+	// Keep every possible last matching mountOptions patch until an unconditional one replaces it.
+	candidates := []MountPodPatch{{}}
+	for _, patch := range c.MountPodPatch {
+		if len(patch.MountOptions) == 0 || (patch.PVCSelector != nil && !unknownPVC && !patch.matchPVC(setting.PVC)) {
+			continue
+		}
+		if patch.NodeSelector == nil && (patch.PVCSelector == nil || !unknownPVC) {
+			candidates = candidates[:0]
+		}
+		candidates = slices.DeleteFunc(candidates, func(earlier MountPodPatch) bool {
+			return reflect.DeepEqual(earlier.NodeSelector, patch.NodeSelector) &&
+				(!unknownPVC || reflect.DeepEqual(earlier.PVCSelector, patch.PVCSelector))
+		})
+		candidates = append(candidates, patch)
+	}
+	var last, sorted string
+	for _, opt := range options {
+		if v, ok := SubdirOption(opt); ok {
+			last = v
+			if v > sorted {
+				sorted = v
+			}
+		}
+	}
+	var root string
+	for _, candidate := range candidates {
+		value, overridden := "", false
+		for _, opt := range candidate.MountOptions {
+			if v, ok := SubdirOption(opt); ok {
+				value, overridden = v, true
+			}
+		}
+		if !overridden {
+			if path.Join("/", last) != path.Join("/", sorted) {
+				return "", fmt.Errorf("conflicting subdir options select different directories for sidecar and Mount Pod")
+			}
+			value = last
+		} else {
+			if strings.Contains(value, "${MOUNT_POINT}") {
+				return "", fmt.Errorf("snapshot subdir depends on the published MOUNT_POINT")
+			}
+			value = ReplaceMountPodTemplate(value, setting)
+		}
+		value = path.Join("/", value)
+		if root != "" && root != value {
+			if unknownPVC {
+				return "", fmt.Errorf("snapshot subdir depends on the publishing node or target PVC: enable --extra-create-metadata on the external CSI provisioner")
+			}
+			return "", fmt.Errorf("snapshot subdir depends on the publishing node")
+		}
+		root = value
+	}
+	return root, nil
 }
 
 func (mpp *MountPodPatch) isMatch(pvc *corev1.PersistentVolumeClaim, node *corev1.Node) bool {
