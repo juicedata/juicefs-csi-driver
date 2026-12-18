@@ -19,7 +19,11 @@ package builder
 import (
 	"crypto/sha256"
 	"fmt"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -38,15 +42,114 @@ const DefaultJobTTLSecond = int32(5)
 
 type JobBuilder struct {
 	PodBuilder
+	mountRoot string
 }
 
 func NewJobBuilder(setting *config.JfsSetting, capacity int64) *JobBuilder {
-	return &JobBuilder{PodBuilder{
+	return &JobBuilder{PodBuilder: PodBuilder{
 		BaseBuilder: BaseBuilder{
 			jfsSetting: setting,
 			capacity:   capacity,
 		}},
 	}
+}
+
+func NewRestoreJobBuilder(setting *config.JfsSetting, mountRoot string) *JobBuilder {
+	r := NewJobBuilder(setting, 0)
+	r.mountRoot = mountRoot
+	return r
+}
+
+func (r *JobBuilder) snapshotOptions() []string {
+	if r.mountRoot == "" {
+		return slices.Clone(r.jfsSetting.Options)
+	}
+	var options []string
+	for _, group := range r.jfsSetting.Options {
+		options = append(options, strings.Split(group, ",")...)
+	}
+	if SnapshotMountRoot(options) == r.mountRoot {
+		return options
+	}
+	options = slices.DeleteFunc(options, func(option string) bool {
+		_, ok := config.SubdirOption(option)
+		return ok
+	})
+	if r.mountRoot != "/" {
+		options = append(options, "subdir="+r.mountRoot)
+	}
+	return options
+}
+
+func legacyMountIdentity(line string) string {
+	prefix, flags, ok := strings.Cut(line, " -o ")
+	if !ok {
+		return line
+	}
+	opts := slices.DeleteFunc(strings.Split(flags, ","), func(opt string) bool {
+		if opt == "debug" {
+			return true
+		}
+		name, v, ok := strings.Cut(opt, "=")
+		if !ok || (name != "buffer-size" && name != "cache-size") {
+			return false
+		}
+		_, err := strconv.ParseUint(v, 10, 64)
+		return err == nil
+	})
+	if len(opts) == 0 {
+		return prefix
+	}
+	return prefix + " -o " + strings.Join(opts, ",")
+}
+
+func (r *JobBuilder) LegacyRestoreScript(job *batchv1.Job, snapshot, source, target, dest string) string {
+	if len(job.Spec.Template.Spec.Containers) != 1 || job.Labels["snapshot"] != snapshot || job.Labels["app"] != "juicefs-restore" {
+		return ""
+	}
+	c := &job.Spec.Template.Spec.Containers[0]
+	if len(c.Command) != 3 || c.Command[0] != "sh" || c.Command[1] != "-c" || len(c.Args) != 0 {
+		return ""
+	}
+	for _, value := range []string{snapshot, source, target, dest} {
+		if value == "" || strings.IndexFunc(value, func(ch rune) bool {
+			return !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && !unicode.IsMark(ch) && !strings.ContainsRune("/._-+@:", ch)
+		}) >= 0 {
+			return ""
+		}
+	}
+	lines := strings.Split(c.Command[2], "\n")
+	clonePrefix := fmt.Sprintf("juicefs clone -p /mnt/jfs/.snapshots/%s/%s /mnt/jfs/", source, snapshot)
+	var sameDest bool
+	for _, line := range lines {
+		if arg, ok := strings.CutPrefix(line, clonePrefix); ok && !slices.Contains(strings.Split(arg, "/"), "..") {
+			sameDest = path.Clean("/"+arg) == path.Clean("/"+dest)
+		}
+	}
+	if !slices.Contains(lines, `echo "Target Volume: `+target+`"`) || !sameDest {
+		return ""
+	}
+	for _, vol := range job.Spec.Template.Spec.Volumes {
+		if vol.Secret != nil && vol.Secret.SecretName == r.jfsSetting.SecretName {
+			return c.Command[2]
+		}
+	}
+	for _, env := range c.Env {
+		if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == r.jfsSetting.SecretName {
+			return c.Command[2]
+		}
+	}
+	return ""
+}
+
+func (r *JobBuilder) MatchesLegacyMount(script string) bool {
+	expected := legacyMountIdentity(r.getJobCommand(r.snapshotOptions()))
+	for line := range strings.SplitSeq(script, "\n") {
+		if legacyMountIdentity(line) == expected {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *JobBuilder) NewJobForCreateVolume() *batchv1.Job {
@@ -64,12 +167,14 @@ func (r *JobBuilder) NewJobForCreateVolume() *batchv1.Job {
 func (r *JobBuilder) NewJobForDeleteVolume() *batchv1.Job {
 	jobName := GenJobNameByVolumeId(r.jfsSetting.VolumeId) + "-delvol"
 	job := r.newJob(jobName)
-	jobCmd := r.getDeleteVolumeCmd()
-	initCmd := r.genInitCommand()
-	cmd := strings.Join([]string{initCmd, jobCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
-	builderLog.Info("delete volume job", "command", jobCmd)
-	return job
+	cli := config.CliPath
+	if r.jfsSetting.IsCe {
+		cli = config.CeCliPath
+	}
+	if pv := r.jfsSetting.PV; pv != nil && pv.Spec.CSI != nil {
+		r.mountRoot = pv.Spec.CSI.VolumeAttributes[common.RestoredSubdirKey]
+	}
+	return r.deletionJob(job, r.snapshotOptions(), cli, r.jfsSetting.SubPath)
 }
 
 func (r *JobBuilder) NewJobForCleanCache() *batchv1.Job {
@@ -171,18 +276,6 @@ func (r *JobBuilder) getCreateVolumeCmd() string {
 	cmd := r.getJobCommand(r.jfsSetting.Options)
 	subpath := security.EscapeBashStr(r.jfsSetting.SubPath)
 	return fmt.Sprintf("%s && if [ ! -d /mnt/jfs/%s ]; then mkdir -m 777 /mnt/jfs/%s; fi;", cmd, subpath, subpath)
-}
-
-func (r *JobBuilder) getDeleteVolumeCmd() string {
-	cmd := r.getJobCommand(r.jfsSetting.Options)
-	subpath := security.EscapeBashStr(r.jfsSetting.SubPath)
-	var jfsPath string
-	if r.jfsSetting.IsCe {
-		jfsPath = config.CeCliPath
-	} else {
-		jfsPath = config.CliPath
-	}
-	return fmt.Sprintf("%s && if [ -d /mnt/jfs/%s ]; then %s rmr /mnt/jfs/%s || rm -rf /mnt/jfs/%s; fi;", cmd, subpath, jfsPath, subpath, subpath)
 }
 
 func NewFuseAbortJob(mountpod *corev1.Pod, devMinor uint32, mntPath string) *batchv1.Job {
@@ -299,13 +392,48 @@ fi
 	}
 }
 
+func snapshotJobPath(relative string) string {
+	return "/mnt/jfs/" + strings.ReplaceAll(strings.TrimPrefix(relative, "/"), "$", "$$")
+}
+
 // NewJobForSnapshot creates a Job to create a snapshot using juicefs clone
 func (r *JobBuilder) NewJobForSnapshot(jobName, snapshotID, sourceVolumeID string, sourcePath string) *batchv1.Job {
-	job := r.newJob(jobName)
+	return r.snapshotJob(r.newJob(jobName), snapshotID, sourceVolumeID, sourcePath)
+}
 
-	if !strings.HasPrefix(sourcePath, "/") {
-		sourcePath = "/" + sourcePath
+func (r *JobBuilder) NewJobForSnapshotVolume(jobName, snapshotID, sourceVolumeID, absolute string) (*batchv1.Job, error) {
+	job := r.newJob(jobName)
+	if len(r.jfsSetting.Options) > 0 {
+		r.jfsSetting.Options = strings.Split(strings.Join(r.jfsSetting.Options, ","), ",")
 	}
+	relative, err := RelativeSnapshotPath(SnapshotMountRoot(r.jfsSetting.Options), absolute)
+	if err != nil {
+		return nil, err
+	}
+	return r.snapshotJob(job, snapshotID, sourceVolumeID, relative), nil
+}
+
+func SnapshotMountRoot(options []string) string {
+	root := "/"
+	for _, opt := range options {
+		if v, ok := config.SubdirOption(opt); ok {
+			root = path.Join("/", v)
+		}
+	}
+	return root
+}
+
+func RelativeSnapshotPath(root, absolute string) (string, error) {
+	if root == absolute {
+		return "", fmt.Errorf("volume directory is the root of the snapshot Job mount")
+	}
+	if relative, ok := strings.CutPrefix(absolute, strings.TrimSuffix(root, "/")+"/"); ok {
+		return relative, nil
+	}
+	return "", fmt.Errorf("directory %q is outside the snapshot Job mount %q", absolute, root)
+}
+
+func (r *JobBuilder) snapshotJob(job *batchv1.Job, snapshotID, sourceVolumeID, sourcePath string) *batchv1.Job {
 	// Override TTL and BackoffLimit for snapshot jobs
 	ttlSecond := int32(60)
 	backoffLimit := int32(2)
@@ -317,11 +445,11 @@ func (r *JobBuilder) NewJobForSnapshot(jobName, snapshotID, sourceVolumeID strin
 	job.ObjectMeta.Labels["snapshot"] = snapshotID
 	job.Spec.Template.ObjectMeta.Labels = map[string]string{
 		"app": "juicefs-snapshot",
-		"job": jobName,
+		"job": job.Name,
 	}
 
 	// Generate mount command and modify for snapshot operation
-	mountCmd := r.getJobCommand(r.jfsSetting.Options)
+	mountCmd, options := r.jobMountCommand(r.jfsSetting.Options, 2)
 	initCmd := r.genInitCommand()
 
 	snapshotCmd := fmt.Sprintf(`
@@ -340,17 +468,17 @@ echo "Creating snapshot directory..."
 mkdir -p /mnt/jfs/.snapshots/%s
 
 echo "Cloning volume to snapshot..."
-juicefs clone -p /mnt/jfs%s /mnt/jfs/.snapshots/%s/%s
+juicefs clone -p "$1" /mnt/jfs/.snapshots/%s/%s
 
 echo "=========================================="
 echo "Snapshot created successfully!"
 echo "=========================================="
 
 umount /mnt/jfs -l && rmdir /mnt/jfs || true
-`, snapshotID, sourceVolumeID, mountCmd, sourceVolumeID, sourcePath, sourceVolumeID, snapshotID)
+`, snapshotID, sourceVolumeID, mountCmd, sourceVolumeID, sourceVolumeID, snapshotID)
 
 	cmd := strings.Join([]string{initCmd, snapshotCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "snapshot", snapshotJobPath(sourcePath), options}
 
 	return job
 }
@@ -373,7 +501,7 @@ func (r *JobBuilder) NewJobForRestore(jobName, snapshotID, sourceVolumeID, targe
 	}
 
 	// Generate mount command and modify for restore operation
-	mountCmd := r.getJobCommand(r.jfsSetting.Options)
+	mountCmd, options := r.jobMountCommand(r.snapshotOptions(), 3)
 	initCmd := r.genInitCommand()
 
 	restoreCmd := fmt.Sprintf(`
@@ -381,9 +509,6 @@ set -ex
 echo "=========================================="
 echo "JuiceFS Snapshot Restore"
 echo "Time: $(date)"
-echo "Snapshot: %s"
-echo "Source Volume: %s"
-echo "Target Volume: %s"
 echo "=========================================="
 
 echo "Mounting JuiceFS..."
@@ -391,20 +516,13 @@ echo "Mounting JuiceFS..."
 sleep 2
 
 echo "Preparing target directory..."
-# If target exists and is empty, remove it so clone can create it
-# If target has files, clone will fail (which is correct - we shouldn't overwrite)
-if [ -d "/mnt/jfs/%s" ]; then
-	if [ -z "$(ls -A /mnt/jfs/%s)" ]; then
-		echo "Target directory exists but is empty, removing it..."
-		rmdir /mnt/jfs/%s
-	else
-		echo "Target directory exists and has files, aborting!"
-		exit 1
-	fi
+mkdir -p "$(dirname "$1")"
+if [ -d "$1" ]; then
+	rmdir "$1"
 fi
 
 echo "Cloning snapshot to new volume using native juicefs clone..."
-juicefs clone -p /mnt/jfs/.snapshots/%s/%s /mnt/jfs/%s
+juicefs clone -p "$2" "$1"
 
 echo "=========================================="
 echo "Restore completed successfully!"
@@ -412,10 +530,10 @@ echo "Time: $(date)"
 echo "=========================================="
 
 umount /mnt/jfs -l && rmdir /mnt/jfs || true
-`, snapshotID, sourceVolumeID, targetVolumeID, mountCmd, targetPath, targetPath, targetPath, sourceVolumeID, snapshotID, targetPath)
+`, mountCmd)
 
 	cmd := strings.Join([]string{initCmd, restoreCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "restore", snapshotJobPath(targetPath), snapshotJobPath(path.Join(".snapshots", sourceVolumeID, snapshotID)), options}
 
 	return job
 }
@@ -435,34 +553,48 @@ func (r *JobBuilder) NewJobForDeleteSnapshot(jobName, snapshotID, sourceVolumeID
 		"job": jobName,
 	}
 
-	// Generate mount command and modify for delete operation
-	mountCmd := r.getJobCommand(r.jfsSetting.Options)
-	initCmd := r.genInitCommand()
+	return r.deletionJob(job, r.snapshotOptions(), "juicefs", path.Join(".snapshots", sourceVolumeID, snapshotID))
+}
 
-	deleteCmd := fmt.Sprintf(`
-set -ex
-echo "=========================================="
-echo "JuiceFS Snapshot Deletion"
-echo "Snapshot: %s"
-echo "Source Volume: %s"
-echo "=========================================="
+func (r *JobBuilder) jobMountCommand(opts []string, optionsArg int) (string, string) {
+	args, options := r.jobMountArgs(opts)
+	cmd := util.QuoteForShell(strings.Join(args, " "))
+	if len(options) != 0 {
+		cmd += fmt.Sprintf(" -o \"$%d\"", optionsArg)
+	}
+	return cmd, strings.ReplaceAll(strings.Join(options, ","), "$", "$$")
+}
 
-echo "Mounting JuiceFS..."
-%s
-sleep 2
+// A failed directory test can mean a lookup error. Only ENOENT makes deletion idempotent.
+const deleteDirectory = `
+check_path() {
+    dir=$PWD
+    for part in ${1#"$PWD"/}; do
+        case "$part" in ""|.|..) exit 1 ;; esac
+        dir=$dir/$part
+        if kind=$(LC_ALL=C stat -c %F "$dir" 2>&1); then
+            [ "$kind" = directory ] && continue
+        else
+            case "$kind" in *": No such file or directory") exit 0 ;; esac
+        fi
+        echo "Cannot delete $dir: $kind" >&2
+        exit 1
+    done
+    [ "$dir" = "$1" ] && [ "$dir" != "$PWD" ] || exit 1
+}
 
-echo "Deleting snapshot directory..."
-juicefs rmr /mnt/jfs/.snapshots/%s/%s || rm -rf /mnt/jfs/.snapshots/%s/%s
+set -f
+IFS=/
+check_path "$1"
+"$3" rmr "$1" || true
+check_path "$1"
+rm -rf "$1"`
 
-echo "=========================================="
-echo "Snapshot deleted successfully!"
-echo "=========================================="
-
-umount /mnt/jfs -l && rmdir /mnt/jfs || true
-`, snapshotID, sourceVolumeID, mountCmd, sourceVolumeID, snapshotID, sourceVolumeID, snapshotID)
-
-	cmd := strings.Join([]string{initCmd, deleteCmd}, "\n")
-	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
-
+func (r *JobBuilder) deletionJob(job *batchv1.Job, opts []string, cli, relative string) *batchv1.Job {
+	mountCmd, options := r.jobMountCommand(opts, 2)
+	cmd := strings.Join([]string{r.genInitCommand(), "set -ex", mountCmd, "sleep 2",
+		`trap 'cd / && umount /mnt/jfs -l && rmdir /mnt/jfs || true' EXIT`,
+		"cd /mnt/jfs", "grep -q ' /mnt/jfs ' /proc/self/mountinfo", deleteDirectory}, "\n")
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd, "delete", snapshotJobPath(relative), options, cli}
 	return job
 }

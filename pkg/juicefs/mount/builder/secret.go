@@ -17,6 +17,7 @@ limitations under the License.
 package builder
 
 import (
+	"slices"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -57,17 +58,41 @@ if [ -n "${subpath}" ]; then
 			echo "set quota in ${subpath}"
 			/usr/local/bin/juicefs quota > /dev/null; 
 			if [ $? -eq 0 ]; then 
-				timeout 5 /usr/local/bin/juicefs quota set ${metaurl} --path ${quotaPath} --capacity ${capacity} &
+				timeout 5 /usr/local/bin/juicefs quota set "${metaurl}" --path "${quotaPath}" --capacity ${capacity} &
 			fi 
 		fi
 		if [ "${community}" == ee ]; then
 			echo "set quota in ${subpath}"
-			/usr/bin/juicefs quota > /dev/null; if [ $? -eq 0 ]; then timeout 5 /usr/bin/juicefs quota set ${name} --path ${quotaPath} --capacity ${capacity}; fi;
+			/usr/bin/juicefs quota > /dev/null; if [ $? -eq 0 ]; then timeout 5 /usr/bin/juicefs quota set "${name}" --path "${quotaPath}" --capacity ${capacity}; fi;
 		fi
 	fi
 fi
 `
 )
+
+func SidecarSecretName(claim string) string {
+	return claim + "-jfs-secret"
+}
+
+func UsesSidecarScript(container *corev1.Container, volumes []corev1.Volume, claim string) bool {
+	for _, v := range volumes {
+		if v.Secret == nil || v.Secret.SecretName != SidecarSecretName(claim) {
+			continue
+		}
+		for _, mount := range container.VolumeMounts {
+			if mount.Name != v.Name {
+				continue
+			}
+			if len(v.Secret.Items) == 0 && mount.SubPath == checkMountScriptName {
+				return true
+			}
+			if slices.ContainsFunc(v.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == checkMountScriptName }) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (r *BaseBuilder) NewSecret() corev1.Secret {
 	data := make(map[string]string)

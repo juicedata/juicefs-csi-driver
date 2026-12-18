@@ -22,6 +22,9 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
+	"path"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,6 +281,111 @@ type MountPodPatch struct {
 	Env                           []corev1.EnvVar              `json:"env,omitempty"`
 	InitContainers                []corev1.Container           `json:"initContainers,omitempty"`
 	MountOptions                  []string                     `json:"mountOptions,omitempty"`
+}
+
+func SubdirOption(option string) (string, bool) {
+	key, value, ok := strings.Cut(option, "=")
+	return strings.TrimSpace(value), ok && strings.TrimSpace(key) == "subdir"
+}
+
+func ValidateRestoreMountOptions(options []string) error {
+	for _, opt := range options {
+		for part := range strings.SplitSeq(opt, ",") {
+			if _, ok := SubdirOption(part); part != opt && ok {
+				return fmt.Errorf("specify subdir as a separate mountOptions entry")
+			}
+		}
+	}
+	return nil
+}
+
+func nodeSelectorCovers(later, earlier *metav1.LabelSelector) bool {
+	if later == nil {
+		return true
+	}
+	return earlier != nil && labels.ValidatedSetSelector(later.MatchLabels).Matches(labels.Set(earlier.MatchLabels)) &&
+		(len(later.MatchExpressions) == 0 || reflect.DeepEqual(later.MatchExpressions, earlier.MatchExpressions))
+}
+
+func (s *JfsSetting) uniqueSubdir(options []string, templatedPrefixLen int) (string, error) {
+	if s.PV == nil || s.MountShareMode == "" {
+		if err := ValidateRestoreMountOptions(options); err != nil {
+			return "", err
+		}
+	}
+
+	// Mount Pod hashing may reorder options, so every subdir must resolve to the same path.
+	var root string
+	for i, opt := range options {
+		for part := range strings.SplitSeq(opt, ",") {
+			value, ok := SubdirOption(part)
+			if !ok {
+				continue
+			}
+			if i < templatedPrefixLen {
+				if strings.Contains(value, "${MOUNT_POINT}") {
+					return "", fmt.Errorf("snapshot subdir depends on the published MOUNT_POINT")
+				}
+				value = ReplaceMountPodTemplate(value, *s)
+			}
+			dir := path.Join("/", value)
+			if root != "" && root != dir {
+				return "", fmt.Errorf("conflicting subdir options")
+			}
+			root = dir
+		}
+	}
+	return path.Join("/", root), nil
+}
+
+func (c *Config) CheckSnapshotEndpoint(setting JfsSetting, unknownPVC bool) error {
+	key, expected := "BASE_URL", setting.Envs["BASE_URL"]
+	if setting.IsCe {
+		key, expected = "metaurl", setting.MetaUrl
+	}
+	for _, patch := range c.MountPodPatch {
+		if patch.PVCSelector != nil && !unknownPVC && !patch.matchPVC(setting.PVC) {
+			continue
+		}
+		for _, env := range patch.Env {
+			if env.Name == key && (env.ValueFrom != nil || env.Value != expected) {
+				return fmt.Errorf("cannot verify snapshot filesystem with a mount patch overriding %s", key)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Config) SnapshotSubdir(setting JfsSetting, options []string, unknownPVC bool) (string, error) {
+	// A snapshot can outlive a publication or be restored before a target node exists.
+	// Keep every possible last matching mountOptions patch until an unconditional one replaces it.
+	candidates := []MountPodPatch{{}}
+	for _, patch := range c.MountPodPatch {
+		if len(patch.MountOptions) == 0 || (patch.PVCSelector != nil && !unknownPVC && !patch.matchPVC(setting.PVC)) {
+			continue
+		}
+		candidates = slices.DeleteFunc(candidates, func(earlier MountPodPatch) bool {
+			return nodeSelectorCovers(patch.NodeSelector, earlier.NodeSelector) &&
+				(!unknownPVC || patch.PVCSelector == nil || reflect.DeepEqual(earlier.PVCSelector, patch.PVCSelector))
+		})
+		candidates = append(candidates, patch)
+	}
+	var root string
+	for _, candidate := range candidates {
+		merged := mergeMountOptions(options, candidate.MountOptions)
+		value, err := setting.uniqueSubdir(merged, len(candidate.MountOptions))
+		if err != nil {
+			return "", err
+		}
+		if root != "" && root != value {
+			if unknownPVC && slices.ContainsFunc(candidates, func(p MountPodPatch) bool { return p.PVCSelector != nil }) {
+				return "", fmt.Errorf("snapshot subdir depends on the publishing node or target PVC: enable --extra-create-metadata on the external CSI provisioner")
+			}
+			return "", fmt.Errorf("snapshot subdir depends on the publishing node: omit nodeSelector to use the same subdir on every node")
+		}
+		root = value
+	}
+	return root, nil
 }
 
 func (mpp *MountPodPatch) isMatch(pvc *corev1.PersistentVolumeClaim, node *corev1.Node) bool {

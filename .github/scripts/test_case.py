@@ -15,6 +15,7 @@ import os
 import pathlib
 import subprocess
 import time
+from contextlib import ExitStack
 
 from kubernetes import client
 
@@ -3256,12 +3257,53 @@ def test_config():
 
     LOG.info("Test pass.")
 
+
+def _apply_template_config(config, revision):
+    update_config(config)
+    subprocess.check_call(
+        ["kubectl", "annotate", "pods", "--overwrite", "-n", KUBE_SYSTEM, "-l", "app=juicefs-csi-node",
+         "updatedAt=" + revision])
+
+
+def _wait_for_template_config(config_id):
+    kube = client.CoreV1Api()
+
+    def loaded_config(pod):
+        log = kube.read_namespaced_pod_log(
+            pod.metadata.name, KUBE_SYSTEM, container="juicefs-plugin", tail_lines=200)
+        return any("config loaded" in line and config_id in line for line in log.splitlines())
+
+    for _ in range(120):
+        pods = kube.list_namespaced_pod(
+            namespace=KUBE_SYSTEM, label_selector="app=juicefs-csi-node").items
+        active = [pod for pod in pods if pod.metadata.deletion_timestamp is None]
+        if active and all(loaded_config(pod) for pod in active):
+            return
+        time.sleep(1)
+    raise Exception("CSI node did not load the template config within 2 min")
+
+
+def _wait_for_replacement_mount_pod(volume_id, old_uid):
+    for _ in range(60):
+        replacements = [
+            pod for pod in get_mount_pods(volume_id).items
+            if pod.metadata.uid != old_uid and pod.metadata.deletion_timestamp is None
+        ]
+        if len(replacements) == 1 and check_pod_ready(replacements[0]):
+            return replacements[0]
+        time.sleep(1)
+    raise Exception("Replacement mount pod was not ready within 1 min")
+
+
 def test_recreate_mountpod_with_template_config():
     LOG.info("[test case] Test recreate mountpod with template config..")
 
+    config_id = str(time.time_ns())
+    config_label = "e2e-template-config"
     new_cfg = {
         "mountPodPatch": [
             {
+                "labels": {config_label: config_id},
                 "readinessProbe": {
                     "initialDelaySeconds": 3,
                     "exec": {
@@ -3274,26 +3316,35 @@ def test_recreate_mountpod_with_template_config():
             }
         ]
     }
-    update_config(new_cfg)
-    subprocess.check_call(
-        ["kubectl", "annotate", "pods", "--overwrite", "-n", KUBE_SYSTEM, "-l", "app=juicefs-csi-node",
-         "updatedAt=" + str(int(time.time()))])
+    original = get_config()
+    try:
+        _apply_template_config(new_cfg, config_id)
+        _wait_for_template_config(config_id)
+        with ExitStack() as cleanup:
+            _check_recreated_mount_pod(config_label, config_id, cleanup)
+    finally:
+        _apply_template_config(original, str(time.time_ns()))
+    LOG.info("Test pass.")
 
+
+def _check_recreated_mount_pod(config_label, config_id, cleanup):
     pvc = PVC(name="pvc-mountpod-recreated-with-template-config", access_mode="ReadWriteMany", storage_name=STORAGECLASS_NAME,
               pv="")
     LOG.info("Deploy pvc {}".format(pvc.name))
     pvc.create()
+    cleanup.callback(pvc.delete)
 
-    # wait for pvc bound
-    for i in range(0, 60):
+    for _ in range(60):
         if pvc.check_is_bound():
             break
         time.sleep(1)
+    else:
+        raise Exception(f"PVC {pvc.name} was not bound within 1 min")
 
-    # deploy pod
     deployment = Deployment(name="app-recreated-with-template-config", pvc=pvc.name, replicas=1)
     LOG.info("Deploy deployment {}".format(deployment.name))
     deployment.create()
+    cleanup.callback(deployment.delete)
 
     pod = Pod(name="", deployment_name=deployment.name, replicas=deployment.replicas)
     LOG.info("Watch for pods of {} for success.".format(deployment.name))
@@ -3311,7 +3362,11 @@ def test_recreate_mountpod_with_template_config():
 
     LOG.info("Start to delete mountpod..")
     mount_pod = Pod(name=get_only_mount_pod_name(volume_id), deployment_name="", replicas=1, namespace=KUBE_SYSTEM)
-    old_hash = mount_pod.get_metadata().labels.get("juicefs-hash")
+    mount_metadata = mount_pod.get_metadata()
+    labels = mount_metadata.labels or {}
+    old_hash = labels.get("juicefs-hash")
+    if labels.get(config_label) != config_id or not old_hash:
+        raise Exception("Initial mount pod is missing the template config or its hash")
     mount_pod.delete()
 
     # wait for mountpod recreated
@@ -3336,26 +3391,11 @@ def test_recreate_mountpod_with_template_config():
     if not result:
         raise Exception("mount Point of /jfs/{}/out.txt are not ready within 5 min.".format(volume_id))
 
-    mount_pod = Pod(name=wait_get_only_mount_pod_name(volume_id), deployment_name="", replicas=1, namespace=KUBE_SYSTEM)
-    if mount_pod.get_metadata().labels.get("juicefs-hash") != old_hash:
-        raise Exception("mountpod hash mismatch")
+    replacement = _wait_for_replacement_mount_pod(volume_id, mount_metadata.uid)
+    labels = replacement.metadata.labels or {}
+    if labels.get(config_label) != config_id or labels.get("juicefs-hash") != old_hash:
+        raise Exception("Replacement mount pod has a different config or hash")
 
-    # delete test resources
-    LOG.info("Remove deployment {}".format(deployment.name))
-    deployment.delete()
-
-    LOG.info("Remove pvc {}".format(pvc.name))
-    pvc.delete()
-
-    # reset to empty config
-    update_config({})
-
-    # patch all csi-node pods anno to make cfg update faster
-    subprocess.check_call(
-        ["kubectl", "annotate", "pods", "--overwrite", "-n", KUBE_SYSTEM, "-l", "app=juicefs-csi-node",
-         "updatedAt=" + str(int(time.time()))])
-
-    LOG.info("Test pass.")
 
 def test_recreate_mountpod_reload_config():
     LOG.info("[test case] Test recreate mountpod need reload config begin..")

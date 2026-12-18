@@ -91,6 +91,8 @@ const (
 	// job labels
 	CanaryJobLabelKey = "juicefs-canary-job"
 
+	PVCNameKey       = "csi.storage.k8s.io/pvc/name"
+	PVCNamespaceKey  = "csi.storage.k8s.io/pvc/namespace"
 	PodInfoName      = "csi.storage.k8s.io/pod.name"
 	PodInfoNamespace = "csi.storage.k8s.io/pod.namespace"
 
@@ -108,6 +110,7 @@ const (
 	JfsUpgradeConfig  = "juicefs-upgrade-config"
 
 	ControllerQuotaSetKey = "juicefs/controller-quota-set"
+	RestoredSubdirKey     = "csi.juicefs.com/restored-subdir"
 
 	// mount share mode
 	// only accept two value, storageClassShareMount or fsShareMount
