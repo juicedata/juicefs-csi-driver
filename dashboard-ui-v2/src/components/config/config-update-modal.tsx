@@ -14,9 +14,8 @@
  * limitations under the License.
  */
 
-import React, { useEffect, useState } from 'react'
-import { ProCard } from '@ant-design/pro-components'
-import { Button, Collapse, Modal } from 'antd'
+import React, { useEffect, useMemo, useState } from 'react'
+import { Button, Modal } from 'antd'
 import { ConfigMap } from 'kubernetes-types/core/v1'
 import ReactDiffViewerModule from 'react-diff-viewer'
 import { FormattedMessage } from 'react-intl'
@@ -24,33 +23,94 @@ import YAML, { YAMLParseError } from 'yaml'
 
 import PVCWithSelector from '@/components/config/pvc-with-selector.tsx'
 import { useConfigPVCSelector, useUpdateConfig } from '@/hooks/cm-api.ts'
-import { PvcPop } from '@/pages/config-table-page.tsx'
 import { OriginConfig, PVCWithPod } from '@/types/k8s.ts'
 
 const ReactDiffViewer = (
   ReactDiffViewerModule as unknown as { default: typeof ReactDiffViewerModule }
 ).default
 
+const stringifyYaml = (value: unknown): string => {
+  if (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Object.keys(value as Record<string, unknown>).length === 0)
+  ) {
+    return ''
+  }
+  return YAML.stringify(value, { sortMapEntries: true })
+}
+
+const extractGlobalConfig = (cfg?: OriginConfig) => {
+  if (!cfg) return {}
+  const rest = { ...cfg }
+  delete rest.mountPodPatch
+  return rest
+}
+
+// Aggregate PVCs affected by newly added or modified mountPodPatch rules
+// (or all PVCs when global settings or a global patch rule changed).
+const computeAffectedPVCs = (
+  oldConfig: OriginConfig | undefined,
+  newConfig: OriginConfig | undefined,
+  pvcs: PVCWithPod[][],
+): { show: boolean; pvcs?: PVCWithPod[] } => {
+  const globalChanged =
+    stringifyYaml(extractGlobalConfig(oldConfig)) !==
+    stringifyYaml(extractGlobalConfig(newConfig))
+  if (globalChanged) {
+    return { show: true, pvcs: undefined }
+  }
+
+  const oldPatches = oldConfig?.mountPodPatch ?? []
+  const newPatches = newConfig?.mountPodPatch ?? []
+  const oldSet = new Set(oldPatches.map((p) => stringifyYaml(p)))
+
+  const changedIndices: number[] = []
+  for (let idx = 0; idx < newPatches.length; idx++) {
+    if (!oldSet.has(stringifyYaml(newPatches[idx]))) {
+      changedIndices.push(idx)
+    }
+  }
+  if (changedIndices.length === 0 || pvcs.length === 0) {
+    return { show: false }
+  }
+
+  const seen = new Set<string>()
+  const merged: PVCWithPod[] = []
+  for (const idx of changedIndices) {
+    if (idx >= pvcs.length) continue
+    const matched = pvcs[idx]
+    if (!matched) {
+      // null/undefined from backend means this rule matches all PVCs.
+      return { show: true, pvcs: undefined }
+    }
+    for (const item of matched) {
+      const key =
+        item.PVC?.metadata?.uid ||
+        `${item.PVC?.metadata?.namespace}/${item.PVC?.metadata?.name}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        merged.push(item)
+      }
+    }
+  }
+  if (merged.length === 0) {
+    return { show: false }
+  }
+  return { show: true, pvcs: merged }
+}
+
 const ConfigUpdateConfirmModal: React.FC<{
   modalOpen: boolean
   onOk: () => void
   onCancel: () => void
   setError: (message: string) => void
-  setUpdated: (updated: boolean) => void
-  setEdit: (edit: boolean) => void
   data?: ConfigMap
   configData: string
 }> = (props) => {
-  const {
-    modalOpen,
-    onOk,
-    onCancel,
-    setError,
-    setUpdated,
-    setEdit,
-    data,
-    configData,
-  } = props
+  const { modalOpen, onOk, onCancel, setError, data, configData } = props
   const [state, actions] = useUpdateConfig()
 
   const [, selectorActions] = useConfigPVCSelector()
@@ -60,33 +120,43 @@ const ConfigUpdateConfirmModal: React.FC<{
   const [newConfig, setNewConfig] = useState<OriginConfig>()
 
   useEffect(() => {
-    if (modalOpen) {
-      try {
-        setOldConfig(
-          YAML.parse(data?.data?.['config.yaml'] || '') as OriginConfig,
-        )
-        setNewConfig(YAML.parse(configData) as OriginConfig)
-        selectorActions
-          .execute({
-            data: {
-              'config.yaml': configData || '',
-            },
-          })
-          .then((data: PVCWithPod[][]) => {
-            setPVCs(data)
-          })
-          .catch((error) => {
+    if (!modalOpen) {
+      return
+    }
+    let cancelled = false
+    setPVCs([])
+    try {
+      setOldConfig(
+        (YAML.parse(data?.data?.['config.yaml'] || '') || {}) as OriginConfig,
+      )
+      setNewConfig((YAML.parse(configData || '') || {}) as OriginConfig)
+      selectorActions
+        .execute({
+          data: {
+            'config.yaml': configData || '',
+          },
+        })
+        .then((matched: PVCWithPod[][]) => {
+          if (!cancelled) {
+            setPVCs(matched)
+          }
+        })
+        .catch((error) => {
+          if (!cancelled) {
             setError(error.toString())
-          })
-      } catch (e) {
-        setError((e as YAMLParseError).message)
-      }
+          }
+        })
+    } catch (e) {
+      setError((e as YAMLParseError).message)
+    }
+    return () => {
+      cancelled = true
     }
   }, [modalOpen, data, setError, configData, selectorActions])
 
   const handleSave = () => {
     try {
-      YAML.stringify(YAML.parse(configData) as OriginConfig)
+      YAML.stringify((YAML.parse(configData || '') || {}) as OriginConfig)
       actions
         .execute({
           ...data,
@@ -94,58 +164,24 @@ const ConfigUpdateConfirmModal: React.FC<{
             'config.yaml': configData || '',
           },
         })
+        .then(() => {
+          onOk()
+        })
         .catch((error) => {
           setError(error.toString())
-        })
-        .then(() => {
-          setEdit(false)
-          setUpdated(false)
-          onOk()
         })
     } catch (e) {
       setError((e as YAMLParseError).message)
     }
   }
 
-  const configDiff = (
-    oldConfig?: OriginConfig,
-    newConfig?: OriginConfig,
-    pvcs?: PVCWithPod[][],
-  ) => {
-    if (!oldConfig || !newConfig || !pvcs) {
-      return []
-    }
-    const result = []
-    let j = 0
-    for (let i = 0; i < pvcs.length; i++) {
-      const oldData = oldConfig.mountPodPatch
-        ? oldConfig.mountPodPatch[i]
-        : undefined
-      const newData = newConfig.mountPodPatch
-        ? newConfig.mountPodPatch[i]
-        : undefined
-      if (YAML.stringify(oldData) !== YAML.stringify(newData)) {
-        result.push({
-          key: j,
-          label: PvcPop(i, pvcs),
-          children: (
-            <>
-              <ProCard title={<FormattedMessage id="updatePatch" />}>
-                <ReactDiffViewer
-                  oldValue={YAML.stringify(oldData)}
-                  newValue={YAML.stringify(newData)}
-                  splitView={true}
-                />
-              </ProCard>
-              <PVCWithSelector pvcs={pvcs[i]} />
-            </>
-          ),
-        })
-        j++
-      }
-    }
-    return result
-  }
+  const oldYaml = useMemo(() => stringifyYaml(oldConfig), [oldConfig])
+  const newYaml = useMemo(() => stringifyYaml(newConfig), [newConfig])
+
+  const affectedPVCs = useMemo(
+    () => computeAffectedPVCs(oldConfig, newConfig, pvcs),
+    [oldConfig, newConfig, pvcs],
+  )
 
   return (
     <Modal
@@ -153,7 +189,8 @@ const ConfigUpdateConfirmModal: React.FC<{
       open={modalOpen}
       onOk={onOk}
       onCancel={onCancel}
-      className="batch-upgrade-modal"
+      width="min(980px, 92vw)"
+      className="config-update-modal"
       footer={() => (
         <>
           <Button type="default" key="back" onClick={onCancel}>
@@ -170,12 +207,17 @@ const ConfigUpdateConfirmModal: React.FC<{
         </>
       )}
     >
-      <Collapse
-        key={'config-update'}
-        style={{ marginBottom: 16 }}
-        defaultActiveKey={[0]}
-        items={configDiff(oldConfig, newConfig, pvcs)}
-      />
+      <div className="config-update-diff-body">
+        <ReactDiffViewer
+          oldValue={oldYaml}
+          newValue={newYaml}
+          splitView={true}
+          disableWordDiff={true}
+          showDiffOnly={oldYaml !== newYaml}
+          extraLinesSurroundingDiff={3}
+        />
+      </div>
+      {affectedPVCs.show && <PVCWithSelector pvcs={affectedPVCs.pvcs} />}
     </Modal>
   )
 }

@@ -52,7 +52,8 @@ type API struct {
 	jobSvc    jobs.JobService
 	eventSvc  events.EventService
 
-	overview overviewCache
+	overview  overviewCache
+	imageTags imageTagCache
 }
 
 func NewAPI(ctx context.Context, sysNamespace string, client client.Client, config *rest.Config, enableManager bool) *API {
@@ -122,10 +123,12 @@ func (api *API) Handle(group *gin.RouterGroup) {
 	group.GET("/nodes", api.getNodes())
 	group.GET("/version", api.getVersion())
 	group.GET("/overview", api.getOverview())
+	group.GET("/images/mount-tags", api.listMountImageTags())
 
 	group.GET("/pvcs/uniqueids/:uniqueid", api.getPVCByUniqueId())
 	group.GET("/config/pvcs", api.listPVCWithSelectorHandler())
 	group.POST("/config/pvcs/selector", api.listPVCWithSelectorHandler())
+	group.POST("/config/preview", api.previewConfig())
 	group.GET("/config/diff", api.getCSIConfigDiff())
 
 	podGroup := group.Group("/pod/:namespace/:name", api.getPodMiddileware())

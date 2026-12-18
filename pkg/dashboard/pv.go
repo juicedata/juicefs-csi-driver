@@ -266,82 +266,67 @@ func (api *API) listPVCWithSelectorHandler() gin.HandlerFunc {
 		}
 		mountPodMaps := make(map[string][]corev1.Pod)
 		for _, po := range mountPods {
-			mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]] = append(mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]], po)
+			mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]] = append(mountPodMaps[po.Labels[common.PodUniqueIdLabelKey]], corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: po.Namespace,
+					Name:      po.Name,
+					UID:       po.UID,
+				},
+			})
 		}
 
 		results := make([][]PVCWithMountPod, len(cfg.MountPodPatch))
+		hasSelector := false
+		for _, patch := range cfg.MountPodPatch {
+			if !IsPVCSelectorEmpty(patch.PVCSelector) {
+				hasSelector = true
+				break
+			}
+		}
+		if !hasSelector {
+			c.JSON(200, results)
+			return
+		}
+
+		allPVCs, err := api.listJuiceFSPVCs(c)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		sort.Slice(allPVCs, func(i, j int) bool {
+			if allPVCs[i].Namespace != allPVCs[j].Namespace {
+				return allPVCs[i].Namespace < allPVCs[j].Namespace
+			}
+			return allPVCs[i].Name < allPVCs[j].Name
+		})
+
 		for i, patch := range cfg.MountPodPatch {
 			if IsPVCSelectorEmpty(patch.PVCSelector) {
 				continue
 			}
-			if patch.PVCSelector.MatchName != "" {
-				results[i] = []PVCWithMountPod{}
-				pvc, err := api.client.CoreV1().PersistentVolumeClaims("").Get(c, patch.PVCSelector.MatchName, metav1.GetOptions{})
-				if err != nil {
-					pvLog.Error(err, "get pvc error", "name", patch.PVCSelector.MatchName)
+			pmp := []PVCWithMountPod{}
+			for _, pvc := range allPVCs {
+				if !matchPatchPVC(patch.PVCSelector, &pvc) {
 					continue
 				}
-				if pvc != nil {
-					results[i] = []PVCWithMountPod{{
-						PVC:       *pvc,
-						MountPods: []corev1.Pod{},
-					}}
-					if m, ok := mountPodMaps[utils.GetUniqueOfPVC(*pvc)]; ok {
-						results[i][0].MountPods = m
-					}
-				}
-				continue
-			}
-			if patch.PVCSelector.MatchStorageClassName != "" {
-				pvcs, err := api.pvcSvc.ListPVCsByStorageClass(c, patch.PVCSelector.MatchStorageClassName)
-				if err != nil {
-					c.JSON(500, gin.H{"error": err.Error()})
-					return
-				}
-				pmp := []PVCWithMountPod{}
-				for _, pvc := range pvcs {
-					mps := []corev1.Pod{}
-					if m, ok := mountPodMaps[utils.GetUniqueOfPVC(pvc)]; ok {
-						mps = m
-					}
-					pmp = append(pmp, PVCWithMountPod{
-						PVC:       pvc,
-						MountPods: mps,
-					})
-				}
-				results[i] = pmp
-				continue
-			}
-			if (len(patch.PVCSelector.LabelSelector.MatchLabels) == 0) &&
-				(len(patch.PVCSelector.LabelSelector.MatchExpressions) == 0) {
-				continue
-			}
-			selector, err := metav1.LabelSelectorAsSelector(&patch.PVCSelector.LabelSelector)
-			if err != nil {
-				c.JSON(500, gin.H{"error": err.Error()})
-				return
-			}
-			pvcs, err := api.client.CoreV1().PersistentVolumeClaims("").List(context.Background(), metav1.ListOptions{
-				LabelSelector: selector.String(),
-			})
-			if err != nil {
-				c.JSON(500, gin.H{"error": err.Error()})
-				return
-			}
-			pmp := []PVCWithMountPod{}
-			for _, pvc := range pvcs.Items {
 				mps := []corev1.Pod{}
 				if m, ok := mountPodMaps[utils.GetUniqueOfPVC(pvc)]; ok {
 					mps = m
 				}
 				pmp = append(pmp, PVCWithMountPod{
-					PVC:       pvc,
+					PVC: corev1.PersistentVolumeClaim{
+						ObjectMeta: metav1.ObjectMeta{
+							Namespace: pvc.Namespace,
+							Name:      pvc.Name,
+							UID:       pvc.UID,
+						},
+					},
 					MountPods: mps,
 				})
 			}
 			results[i] = pmp
 		}
-		c.IndentedJSON(200, results)
+		c.JSON(200, results)
 	}
 }
 

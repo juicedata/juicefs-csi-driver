@@ -15,7 +15,7 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { ProCard, ProColumns, ProTable } from '@ant-design/pro-components'
+import { ProColumns, ProTable } from '@ant-design/pro-components'
 import type { TablePaginationConfig, TableProps } from 'antd'
 import { FormattedMessage } from 'react-intl'
 import { Link } from 'react-router-dom'
@@ -95,25 +95,32 @@ const PVCWithSelector: React.FC<{
     <>
       {pvcs ? (
         pvcs.length !== 0 && (
-          <ProCard title={<FormattedMessage id="pvcMatched" />}>
+          <section className="config-subsection">
+            <div className="config-subsection-title">
+              <FormattedMessage id="pvcMatched" />
+            </div>
             <ProTable<PVCWithPod>
               name={'PVC'}
               dataSource={pvcs}
               columns={columns}
               search={false}
               options={false}
+              cardProps={{ bodyStyle: { padding: 0 } }}
               onChange={handleTableChange}
               pagination={pagination}
               rowKey={(row) => row?.PVC?.metadata?.uid || ''}
             />
-          </ProCard>
+          </section>
         )
       ) : (
-        <ProCard title={<FormattedMessage id="pvcMatched" />}>
-          <span style={{ fontSize: '14px', fontWeight: 'normal' }}>
+        <section className="config-subsection">
+          <div className="config-subsection-title">
+            <FormattedMessage id="pvcMatched" />
+          </div>
+          <span style={{ fontSize: '13px', color: 'rgba(0, 0, 0, 0.65)' }}>
             <FormattedMessage id="allPVC" />
           </span>
-        </ProCard>
+        </section>
       )}
     </>
   )

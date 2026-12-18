@@ -453,6 +453,9 @@ func (mpp *MountPodPatch) merge(mp MountPodPatch) {
 }
 
 // TODO: migrate more config for here
+//
+// NOTE: top-level switches are rendered as a form in the dashboard, see
+// globalSwitches in dashboard-ui-v2/src/types/config.ts. Keep them in sync.
 type Config struct {
 	// arrange mount pod to node with node selector instead nodeName
 	EnableNodeSelector bool `json:"enableNodeSelector,omitempty"`

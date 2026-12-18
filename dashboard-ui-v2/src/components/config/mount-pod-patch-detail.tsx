@@ -15,13 +15,27 @@
  */
 
 import React from 'react'
-import { ProCard, ProDescriptions } from '@ant-design/pro-components'
-import { Checkbox } from 'antd'
+import { ProDescriptions } from '@ant-design/pro-components'
+import { Divider, Tag } from 'antd'
 import { FormattedMessage } from 'react-intl'
 
 import PVCWithSelector from '@/components/config/pvc-with-selector.tsx'
-import { KeyValue, mountPodPatch } from '@/types/config.ts'
+import { KeyValue, mountPodPatch, TriState } from '@/types/config.ts'
 import { MountPatchCacheDir, PVCWithPod } from '@/types/k8s.ts'
+import {
+  formatMatchExpressions,
+  getPatchNodeSelector,
+  getPVCSelectorMode,
+  SelectorMode,
+} from '@/utils/patch-analysis.ts'
+
+const selectorModeLabelId: Record<SelectorMode, string> = {
+  all: 'selectorModeAll',
+  sc: 'selectorModeSC',
+  pvc: 'selectorModePVC',
+  labels: 'selectorModeLabels',
+  combined: 'selectorModeCombined',
+}
 
 const describeEnv = (env: NonNullable<mountPodPatch['env']>[number]) => {
   if (env.valueFrom?.configMapKeyRef) {
@@ -34,6 +48,9 @@ const describeEnv = (env: NonNullable<mountPodPatch['env']>[number]) => {
   }
   if (env.valueFrom?.fieldRef) {
     return env.valueFrom.fieldRef.fieldPath ?? ''
+  }
+  if (env.valueFrom?.resourceFieldRef) {
+    return env.valueFrom.resourceFieldRef.resource ?? ''
   }
   return env.value ?? ''
 }
@@ -56,55 +73,175 @@ const describeCacheDir = (cacheDir: MountPatchCacheDir) => {
   }
 }
 
+const BoolTag: React.FC<{ value?: TriState | boolean }> = ({ value }) => {
+  if (value === undefined || value === 'default') return <>-</>
+  const isOn = value === true || value === 'on'
+  return isOn ? (
+    <Tag color="success" style={{ marginInlineEnd: 0 }}>
+      <FormattedMessage id="enabled" />
+    </Tag>
+  ) : (
+    <Tag style={{ marginInlineEnd: 0 }}>
+      <FormattedMessage id="disabled" />
+    </Tag>
+  )
+}
+
+const displayedOriginPatchKeys = new Set([
+  'pvcSelector',
+  'nodeSelector',
+  'ceMountImage',
+  'eeMountImage',
+  'imagePullPolicy',
+  'labels',
+  'annotations',
+  'mountOptions',
+  'env',
+  'resources',
+  'hostNetwork',
+  'hostPID',
+  'dnsPolicy',
+  'terminationGracePeriodSeconds',
+  'cacheDirs',
+])
+
 const MountPodPatchDetail: React.FC<{
   patch: mountPodPatch
   pvcs?: PVCWithPod[]
 }> = (props) => {
   const { patch, pvcs } = props
+  const extraYamlKeys = Object.keys(patch._origin ?? {}).filter(
+    (k) =>
+      !displayedOriginPatchKeys.has(k) &&
+      (patch._origin as Record<string, unknown>)[k] !== undefined,
+  )
   const kvDescribe = (kv?: KeyValue[]) => {
     if (!kv || !kv.length) return null
     return (
-      <div>
+      <div className="config-code-list">
         {kv.map((value, index) => (
-          <div key={index} className="inlinecode">
+          <span key={index} className="inlinecode">
             {value.key}: {value.value}
-          </div>
+          </span>
         ))}
       </div>
     )
   }
 
-  return (
-    <>
-      {patch.pvcSelector && (
-        <ProCard title={<FormattedMessage id="selector" />}>
-          <ProDescriptions
-            column={3}
-            dataSource={patch.pvcSelector}
-            columns={[
-              {
-                title: <FormattedMessage id="pvcLabelMatch" />,
-                key: 'pvcLabelMatch',
-                render: () => kvDescribe(patch.pvcSelector?.matchLabels) || '-',
-              },
-              {
-                title: <FormattedMessage id="pvcName" />,
-                key: 'pvcName',
-                dataIndex: ['matchName'],
-              },
-              {
-                title: <FormattedMessage id="scName" />,
-                key: 'scName',
-                dataIndex: ['matchStorageClassName'],
-              },
-            ]}
-          />
-        </ProCard>
-      )}
+  const nodeSelector = getPatchNodeSelector(patch)
+  const selectorMode = getPVCSelectorMode(patch.pvcSelector)
+  const selectorColumns = [
+    ...(patch.pvcSelector?.matchName
+      ? [
+          {
+            title: <FormattedMessage id="pvcName" />,
+            key: 'pvcName',
+            render: () => (
+              <span className="inlinecode">{patch.pvcSelector?.matchName}</span>
+            ),
+          },
+        ]
+      : []),
+    ...(patch.pvcSelector?.matchStorageClassName
+      ? [
+          {
+            title: <FormattedMessage id="scName" />,
+            key: 'scName',
+            render: () => (
+              <span className="inlinecode">
+                {patch.pvcSelector?.matchStorageClassName}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    ...(patch.pvcSelector?.matchLabels?.some((kv) => kv?.key)
+      ? [
+          {
+            title: <FormattedMessage id="pvcLabelMatch" />,
+            key: 'pvcLabelMatch',
+            render: () => kvDescribe(patch.pvcSelector?.matchLabels),
+          },
+        ]
+      : []),
+    ...(patch.pvcSelector?.matchExpressions?.length
+      ? [
+          {
+            title: 'matchExpressions',
+            key: 'matchExpressions',
+            render: () => (
+              <span className="inlinecode">
+                {formatMatchExpressions(patch.pvcSelector?.matchExpressions)}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    ...(nodeSelector
+      ? [
+          {
+            title: 'nodeSelector',
+            key: 'nodeSelector',
+            render: () => {
+              const pairs = Object.entries(nodeSelector.matchLabels ?? {}).map(
+                ([key, value]) => ({ key, value }),
+              )
+              return (
+                kvDescribe(pairs) || (
+                  <span className="inlinecode">
+                    {formatMatchExpressions(nodeSelector.matchExpressions)}
+                  </span>
+                )
+              )
+            },
+          },
+        ]
+      : []),
+  ]
 
-      <ProCard title={<FormattedMessage id="basicPatch" />}>
+  return (
+    <div className="config-patch-detail">
+      <section className="config-subsection">
+        <div className="config-selector-header">
+          <div className="config-subsection-title" style={{ marginBottom: 0 }}>
+            <FormattedMessage id="selector" />
+          </div>
+          <Tag
+            color={selectorMode === 'all' ? 'default' : 'blue'}
+            style={{ marginInlineEnd: 0 }}
+          >
+            <FormattedMessage id={selectorModeLabelId[selectorMode]} />
+          </Tag>
+        </div>
+        {selectorColumns.length === 0 ? (
+          <div className="config-selector-all-hint">
+            <FormattedMessage id="selectorAllHint" />
+          </div>
+        ) : (
+          <ProDescriptions
+            size="small"
+            column={{
+              xs: 1,
+              sm: 1,
+              md: Math.min(selectorColumns.length, 3),
+              lg: Math.min(selectorColumns.length, 3),
+              xl: Math.min(selectorColumns.length, 3),
+              xxl: Math.min(selectorColumns.length, 3),
+            }}
+            dataSource={patch.pvcSelector ?? {}}
+            columns={selectorColumns}
+          />
+        )}
+        <Divider className="config-subsection-divider" />
+      </section>
+
+      <section className="config-subsection">
+        <div className="config-subsection-title">
+          <FormattedMessage id="basicPatch" />
+        </div>
         <ProDescriptions
-          column={2}
+          size="small"
+          column={{ xs: 1, sm: 1, md: 2, lg: 2, xl: 2, xxl: 2 }}
           dataSource={patch}
           columns={[
             {
@@ -145,12 +282,12 @@ const MountPodPatchDetail: React.FC<{
                   return '-'
                 }
                 return (
-                  <div>
-                    {patch.mountOptions?.map((value, index) => (
-                      <div key={index} className="inlinecode">
+                  <div className="config-code-list">
+                    {patch.mountOptions.map((value, index) => (
+                      <span key={index} className="inlinecode">
                         {value.value}
-                      </div>
-                    )) || '-'}
+                      </span>
+                    ))}
                   </div>
                 )
               },
@@ -163,12 +300,12 @@ const MountPodPatchDetail: React.FC<{
                   return '-'
                 }
                 return (
-                  <div>
-                    {patch.env?.map((value, index) => (
-                      <div key={index} className="inlinecode">
+                  <div className="config-code-list">
+                    {patch.env.map((value, index) => (
+                      <span key={index} className="inlinecode">
                         {value.name}: {describeEnv(value)}
-                      </div>
-                    )) || '-'}
+                      </span>
+                    ))}
                   </div>
                 )
               },
@@ -177,23 +314,27 @@ const MountPodPatchDetail: React.FC<{
               title: <FormattedMessage id="resourceRequests" />,
               key: 'resourceRequests',
               render: () =>
-                patch.resources?.requests ? (
+                patch.clearResources ? (
+                  <Tag style={{ marginInlineEnd: 0 }}>
+                    <FormattedMessage id="resourcesCleared" />
+                  </Tag>
+                ) : patch.resources?.requests &&
+                  (patch.resources.requests.cpu ||
+                    patch.resources.requests.memory) ? (
                   <div className="config-detail-item-container">
                     {patch.resources.requests.cpu && (
-                      <span>
+                      <span className="config-resource-metric">
                         <FormattedMessage id="cpu" />:{' '}
                         <span className="inlinecode">
-                          {' '}
-                          {patch.resources?.requests?.cpu}{' '}
+                          {patch.resources.requests.cpu}
                         </span>
                       </span>
                     )}
                     {patch.resources.requests.memory && (
-                      <span>
+                      <span className="config-resource-metric">
                         <FormattedMessage id="memory" />:{' '}
                         <span className="inlinecode">
-                          {' '}
-                          {patch.resources?.requests?.memory || '-'}{' '}
+                          {patch.resources.requests.memory}
                         </span>
                       </span>
                     )}
@@ -206,23 +347,27 @@ const MountPodPatchDetail: React.FC<{
               title: <FormattedMessage id="resourceLimits" />,
               key: 'resourceLimits',
               render: () =>
-                patch.resources?.limits ? (
+                patch.clearResources ? (
+                  <Tag style={{ marginInlineEnd: 0 }}>
+                    <FormattedMessage id="resourcesCleared" />
+                  </Tag>
+                ) : patch.resources?.limits &&
+                  (patch.resources.limits.cpu ||
+                    patch.resources.limits.memory) ? (
                   <div className="config-detail-item-container">
                     {patch.resources.limits.cpu && (
-                      <span>
+                      <span className="config-resource-metric">
                         <FormattedMessage id="cpu" />:{' '}
                         <span className="inlinecode">
-                          {' '}
-                          {patch.resources?.limits?.cpu || '-'}{' '}
+                          {patch.resources.limits.cpu}
                         </span>
                       </span>
                     )}
                     {patch.resources.limits.memory && (
-                      <span>
+                      <span className="config-resource-metric">
                         <FormattedMessage id="memory" />:{' '}
                         <span className="inlinecode">
-                          {' '}
-                          {patch.resources?.limits?.memory || '-'}{' '}
+                          {patch.resources.limits.memory}
                         </span>
                       </span>
                     )}
@@ -234,23 +379,34 @@ const MountPodPatchDetail: React.FC<{
             {
               title: 'hostNetwork',
               key: 'hostNetwork',
+              render: () => <BoolTag value={patch.hostNetwork} />,
+            },
+            {
+              title: 'hostPID',
+              key: 'hostPID',
+              render: () => <BoolTag value={patch.hostPID} />,
+            },
+            {
+              title: <FormattedMessage id="deleteDelay" />,
+              key: 'deleteDelay',
               render: () =>
-                patch.hostNetwork !== undefined ? (
-                  <Checkbox checked={patch.hostNetwork} />
+                patch.deleteDelay ? (
+                  <span className="inlinecode">{patch.deleteDelay}</span>
                 ) : (
                   '-'
                 ),
             },
             {
-              title: 'hostPID',
-              key: 'hostPID',
-              render: () =>
-                patch.hostPID !== undefined ? (
-                  <Checkbox checked={patch.hostPID} />
-                ) : (
-                  '-'
-                ),
+              title: <FormattedMessage id="cleanCache" />,
+              key: 'cleanCache',
+              render: () => <BoolTag value={patch.cleanCache} />,
             },
+            ...(['imagePullPolicy', 'dnsPolicy'] as const).map((k) => ({
+              title: k,
+              key: k,
+              render: () =>
+                patch[k] ? <span className="inlinecode">{patch[k]}</span> : '-',
+            })),
             {
               title: 'terminationGracePeriodSeconds',
               key: 'terminationGracePeriodSeconds',
@@ -268,22 +424,12 @@ const MountPodPatchDetail: React.FC<{
               key: 'cache',
               render: () => {
                 return patch.cacheDirs && patch.cacheDirs.length != 0 ? (
-                  <div>
-                    {patch.cacheDirs?.map((value, index) => {
-                      return (
-                        <div
-                          key={index}
-                          className="config-detail-item-container"
-                        >
-                          <span style={{ marginBottom: '6px' }}>
-                            {value.type}:{' '}
-                            <span className="inlinecode">
-                              {describeCacheDir(value)}
-                            </span>
-                          </span>
-                        </div>
-                      )
-                    })}
+                  <div className="config-code-list">
+                    {patch.cacheDirs.map((value, index) => (
+                      <span key={index} className="inlinecode">
+                        {value.type}: {describeCacheDir(value)}
+                      </span>
+                    ))}
                   </div>
                 ) : (
                   '-'
@@ -292,10 +438,42 @@ const MountPodPatchDetail: React.FC<{
             },
           ]}
         />
-      </ProCard>
+      </section>
 
-      <PVCWithSelector pvcs={pvcs} />
-    </>
+      {extraYamlKeys.length > 0 && (
+        <>
+          <Divider className="config-subsection-divider" />
+          <section className="config-subsection">
+            <div className="config-subsection-title">
+              <FormattedMessage id="extraYamlFields" />
+            </div>
+            <div className="config-code-list">
+              {extraYamlKeys.map((k) => (
+                <Tag key={k} style={{ marginInlineEnd: 0 }}>
+                  {k}
+                </Tag>
+              ))}
+            </div>
+            <div
+              style={{
+                marginTop: 6,
+                fontSize: 12,
+                color: 'rgba(0, 0, 0, 0.45)',
+              }}
+            >
+              <FormattedMessage id="extraYamlFieldsHint" />
+            </div>
+          </section>
+        </>
+      )}
+
+      {(!pvcs || pvcs.length > 0) && (
+        <>
+          <Divider className="config-subsection-divider" />
+          <PVCWithSelector pvcs={pvcs} />
+        </>
+      )}
+    </div>
   )
 }
 
