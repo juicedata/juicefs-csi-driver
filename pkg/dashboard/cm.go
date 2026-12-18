@@ -123,28 +123,31 @@ func (api *API) getCSIConfigDiff() gin.HandlerFunc {
 		if len(skippedPods) > 0 {
 			batchLog.Info("Skip pods already in ongoing upgrade jobs", "pods", skippedPods)
 		}
-		_, podDiffs, err := api.genPodDiffs(c, pods, true)
+		needUpdatePods, err := api.listPodsNeedingUpgrade(c, pods)
 		if err != nil {
 			c.String(500, "get pods diff configs error %v", err)
 			return
 		}
 		pageSize, err := strconv.ParseUint(c.Query("pageSize"), 10, 64)
 		if err != nil || pageSize == 0 {
-			pageSize = uint64(len(podDiffs))
+			pageSize = uint64(len(needUpdatePods))
 		}
 		current, err := strconv.ParseUint(c.Query("current"), 10, 64)
 		if err != nil || current == 0 {
 			current = 1
 		}
+		paged := paginateSlice(needUpdatePods, pageSize, current)
 		result := ListDiffPodResult{
-			Total: len(podDiffs),
-			Pods:  make([]PodDiff, 0),
+			Total: len(needUpdatePods),
+			Pods:  make([]PodDiff, 0, len(paged)),
 		}
-		for i := (current - 1) * pageSize; i < current*pageSize && i < uint64(len(podDiffs)); i++ {
-			result.Pods = append(result.Pods, podDiffs[i])
+		for _, po := range paged {
+			result.Pods = append(result.Pods, PodDiff{
+				Pod: trimPodForDiffList(po),
+			})
 		}
 
-		c.IndentedJSON(200, result)
+		c.JSON(200, result)
 	}
 }
 

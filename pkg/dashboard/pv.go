@@ -245,12 +245,17 @@ func (api *API) listPVCWithSelectorHandler() gin.HandlerFunc {
 		var cm corev1.ConfigMap
 		err := c.ShouldBindJSON(&cm)
 		if err != nil {
-			if err := config.LoadFromConfigMap(c, api.client); err != nil {
+			loadedCM, err := api.client.GetConfigMap(c, config.GetGlobalConfigName(), api.sysNamespace)
+			if err != nil {
 				pvLog.Error(err, "load config error")
 				c.JSON(200, []PVCWithMountPod{})
 				return
 			}
-			cfg = config.GlobalConfig
+			if err := cfg.Unmarshal([]byte(loadedCM.Data["config.yaml"])); err != nil {
+				pvLog.Error(err, "unmarshal config error")
+				c.JSON(200, []PVCWithMountPod{})
+				return
+			}
 		} else {
 			err = cfg.Unmarshal([]byte(cm.Data["config.yaml"]))
 			if err != nil {

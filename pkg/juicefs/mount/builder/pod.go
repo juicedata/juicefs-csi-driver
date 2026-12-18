@@ -29,6 +29,8 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/passfd"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
 )
 
 type PodBuilder struct {
@@ -112,6 +114,56 @@ func (r *PodBuilder) NewMountPod(podName string) (*corev1.Pod, error) {
 		pod.Spec.AutomountServiceAccountToken = &automount
 	}
 	return pod, nil
+}
+
+func BuildMountPodUpgrade(pod *corev1.Pod, setting *config.JfsSetting, podName string) (*corev1.Pod, *corev1.Secret, error) {
+	podBuilder := NewPodBuilder(setting, 0)
+	setting.SecretName = config.MountPodSecretName(pod)
+	secret := podBuilder.NewSecret()
+	var newPod *corev1.Pod
+	if setting.JuiceFSSecret != nil {
+		var err error
+		newPod, err = podBuilder.NewMountPod(podName)
+		if err != nil {
+			return nil, nil, err
+		}
+		newPod.Spec.Affinity = pod.Spec.Affinity
+		newPod.Spec.SchedulerName = pod.Spec.SchedulerName
+		newPod.Spec.Tolerations = util.CopySlice(pod.Spec.Tolerations)
+		newPod.Spec.NodeSelector = pod.Spec.NodeSelector
+	} else {
+		attr := setting.Attr
+		newPod = pod.DeepCopy()
+		newPod.Labels, newPod.Annotations = GenMetadata(setting)
+		newPod.Spec.HostAliases = attr.HostAliases
+		newPod.Spec.HostNetwork = attr.HostNetwork
+		newPod.Spec.HostPID = attr.HostPID
+		newPod.Spec.HostIPC = attr.HostIPC
+		newPod.Spec.DNSConfig = attr.DNSConfig
+		newPod.Spec.DNSPolicy = attr.DNSPolicy
+		if attr.TerminationGracePeriodSeconds != nil {
+			newPod.Spec.TerminationGracePeriodSeconds = attr.TerminationGracePeriodSeconds
+		}
+		container := &newPod.Spec.Containers[0]
+		container.Image = attr.Image
+		container.LivenessProbe = attr.LivenessProbe
+		container.ReadinessProbe = attr.ReadinessProbe
+		container.StartupProbe = attr.StartupProbe
+		container.Lifecycle = attr.Lifecycle
+		container.Resources = attr.Resources
+		resource.MergeEnvs(newPod, attr.Env)
+		resource.MergeMountOptions(newPod, setting)
+		resource.MergeVolumes(newPod, setting)
+	}
+	for key, value := range pod.Annotations {
+		if key == util.GetReferenceKey(value) {
+			newPod.Annotations[key] = value
+		}
+	}
+	if setting.JuiceFSSecret == nil && setting.CustomerSecret == nil {
+		return newPod, nil, nil
+	}
+	return newPod, &secret, nil
 }
 
 // genCommonContainer: generate common privileged container

@@ -18,115 +18,145 @@ import React, { useEffect, useState } from 'react'
 import { ProColumns, ProTable } from '@ant-design/pro-components'
 import {
   Button,
-  Popover,
   Tooltip,
   type TablePaginationConfig,
   type TableProps,
 } from 'antd'
-import ReactDiffViewerModule from 'react-diff-viewer'
 import { FormattedMessage } from 'react-intl'
 import { Link } from 'react-router-dom'
-import YAML from 'yaml'
 
+import PodDiffModal from '@/components/pod-diff-modal.tsx'
 import { useConfigDiff } from '@/hooks/cm-api.ts'
 import { DiffIcon } from '@/icons'
 import { PodDiffConfig } from '@/types/k8s.ts'
 
-const ReactDiffViewer = (
-  ReactDiffViewerModule as unknown as { default: typeof ReactDiffViewerModule }
-).default
-
-const diffContent = (podDiff: PodDiffConfig) => {
-  const oldData = YAML.stringify(podDiff.oldSetting)
-  const newData = YAML.stringify(podDiff.newSetting)
-  return (
-    <ReactDiffViewer
-      oldValue={oldData}
-      newValue={newData}
-      splitView={true}
-    ></ReactDiffViewer>
-  )
-}
-
-const upgradeColumn: ProColumns<PodDiffConfig>[] = [
-  {
-    title: <FormattedMessage id="diffMountPodName" />,
-    key: 'name',
-    render: (_, podUpgrade) => (
-      <>
-        {podUpgrade?.pod.metadata?.namespace || '' ? (
-          <Link
-            to={`/syspods/${podUpgrade.pod.metadata?.namespace || ''}/${podUpgrade.pod.metadata?.name}/`}
-          >
-            {podUpgrade.pod.metadata?.name}
-          </Link>
-        ) : (
-          `${podUpgrade.pod.metadata?.name}`
-        )}
-      </>
-    ),
-  },
-  {
-    title: <FormattedMessage id="diff" />,
-    key: 'diff',
-    render: (_, podDiff) => {
-      return (
-        <Popover
-          content={diffContent(podDiff)}
-          title={<FormattedMessage id="diff" />}
-          trigger="click"
-        >
-          <Tooltip title={<FormattedMessage id="clickToViewDetail" />}>
-            <Button icon={<DiffIcon />} />
-          </Tooltip>
-        </Popover>
-      )
-    },
-  },
-]
-
 const PodToUpgradeTable: React.FC<{
   nodeName?: string
   uniqueId?: string
-  setDiffPods: (podDiff: PodDiffConfig[]) => void
+  onStatusChange: (status: { hasTargets: boolean; loading: boolean }) => void
+  enabled?: boolean
 }> = (props) => {
-  const { nodeName, uniqueId, setDiffPods } = props
-  const [pagination, setPagination] = useState<TablePaginationConfig>({
+  const { nodeName, uniqueId, onStatusChange, enabled = true } = props
+  const filterKey = `${nodeName || ''}\0${uniqueId || ''}`
+  const [pageState, setPageState] = useState<{
+    filterKey: string
+    current: number
+    pageSize: number
+  }>({
+    filterKey,
     current: 1,
     pageSize: 10,
-    total: 0,
   })
+  const [activePod, setActivePod] = useState<{
+    namespace: string
+    name: string
+  } | null>(null)
+
+  const currentPage = pageState.filterKey === filterKey ? pageState.current : 1
+  const pageSize = pageState.pageSize
+
+  useEffect(() => {
+    setPageState((prev) =>
+      prev.filterKey === filterKey
+        ? prev
+        : { filterKey, current: 1, pageSize: prev.pageSize },
+    )
+  }, [filterKey])
+
   const { data: diffPods, isValidating: diffLoading } = useConfigDiff(
     nodeName || '',
     uniqueId || '',
-    pagination.pageSize,
-    pagination.current,
+    pageSize,
+    currentPage,
+    enabled,
   )
+
   const handleTableChange: TableProps<PodDiffConfig>['onChange'] = (
-    pagination,
+    nextPagination: TablePaginationConfig,
   ) => {
-    setPagination(pagination)
+    setPageState({
+      filterKey,
+      current: nextPagination.current || 1,
+      pageSize: nextPagination.pageSize || pageSize,
+    })
   }
-  useEffect(() => {
-    setPagination((prev) => ({ ...prev, total: diffPods?.total || 0 }))
-  }, [diffPods?.total])
+
+  const total = enabled ? diffPods?.total || 0 : 0
+  const loading = enabled && diffLoading
 
   useEffect(() => {
-    setDiffPods(diffPods?.pods || [])
-  }, [diffPods, setDiffPods])
+    onStatusChange({
+      hasTargets: total > 0,
+      loading,
+    })
+  }, [total, loading, onStatusChange])
+
+  const upgradeColumn: ProColumns<PodDiffConfig>[] = [
+    {
+      title: <FormattedMessage id="diffMountPodName" />,
+      key: 'name',
+      render: (_, podUpgrade) => (
+        <>
+          {podUpgrade?.pod.metadata?.namespace || '' ? (
+            <Link
+              to={`/syspods/${podUpgrade.pod.metadata?.namespace || ''}/${podUpgrade.pod.metadata?.name}/`}
+            >
+              {podUpgrade.pod.metadata?.name}
+            </Link>
+          ) : (
+            `${podUpgrade.pod.metadata?.name}`
+          )}
+        </>
+      ),
+    },
+    {
+      title: <FormattedMessage id="diff" />,
+      key: 'diff',
+      width: 100,
+      render: (_, podDiff) => {
+        const ns = podDiff.pod.metadata?.namespace || ''
+        const name = podDiff.pod.metadata?.name || ''
+        return (
+          <Tooltip title={<FormattedMessage id="clickToViewDetail" />}>
+            <Button
+              icon={<DiffIcon />}
+              disabled={!ns || !name}
+              onClick={() => setActivePod({ namespace: ns, name })}
+            />
+          </Tooltip>
+        )
+      },
+    },
+  ]
 
   return (
     <>
       <ProTable<PodDiffConfig>
         className="diff-pods-table"
         columns={upgradeColumn}
-        dataSource={diffPods?.pods}
-        loading={diffLoading}
+        dataSource={enabled ? diffPods?.pods : []}
+        loading={loading}
         onChange={handleTableChange}
         search={false}
-        pagination={diffPods?.total ? pagination : false}
+        cardProps={{ bodyStyle: { padding: 0 } }}
+        pagination={
+          total
+            ? {
+                current: currentPage,
+                pageSize,
+                total,
+              }
+            : false
+        }
         options={false}
         rowKey={(row) => row.pod.metadata!.uid!}
+      />
+      <PodDiffModal
+        open={activePod !== null}
+        onClose={() => setActivePod(null)}
+        title={activePod?.name}
+        podNamespace={activePod?.namespace}
+        podName={activePod?.name}
       />
     </>
   )

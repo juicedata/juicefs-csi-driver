@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -671,6 +672,33 @@ func GenPodAttrWithCfg(setting *JfsSetting, volCtx map[string]string, replaceTem
 	return nil
 }
 
+func MountPodPVName(mountPod *corev1.Pod) string {
+	// in `STORAGE_CLASS_SHARE_MOUNT` mode, the uniqueId is the storageClass name
+	// parse mountpod ref annotation to get the real pv name
+	// maybe has multiple pv, we need to get the first one deterministically
+	if resolveMountShareMode(mountPod) != "" && len(mountPod.Annotations) > 0 {
+		keys := make([]string, 0, len(mountPod.Annotations))
+		for k := range mountPod.Annotations {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			target := mountPod.Annotations[k]
+			if k != util.GetReferenceKey(target) {
+				continue
+			}
+			if pvName := GetPVNameFromTarget(target); pvName != "" {
+				return pvName
+			}
+		}
+	}
+	return mountPod.Annotations[common.UniqueId]
+}
+
+func MountPodSecretName(mountPod *corev1.Pod) string {
+	return fmt.Sprintf("juicefs-%s-secret", mountPod.Labels[common.PodUniqueIdLabelKey])
+}
+
 // GenSettingAttrWithMountPod generate pod attr with mount pod
 // Return the latest pod attributes following the priorities below:
 //
@@ -678,19 +706,7 @@ func GenPodAttrWithCfg(setting *JfsSetting, volCtx map[string]string, replaceTem
 // 2. pvc annotations
 // 3. global config
 func GenSettingAttrWithMountPod(ctx context.Context, client *k8sclient.K8sClient, mountPod *corev1.Pod) (*JfsSetting, error) {
-	pvName := mountPod.Annotations[common.UniqueId]
-
-	// in `STORAGE_CLASS_SHARE_MOUNT` mode, the uniqueId is the storageClass name
-	// parse mountpod ref annotation to get the real pv name
-	// maybe has multiple pv, we need to get the first one
-	if StorageClassShareMount || FSShareMount {
-		for _, target := range mountPod.Annotations {
-			if v := GetPVNameFromTarget(target); v != "" {
-				pvName = v
-				break
-			}
-		}
-	}
+	pvName := MountPodPVName(mountPod)
 	var (
 		pv         *corev1.PersistentVolume
 		pvc        *corev1.PersistentVolumeClaim
@@ -717,7 +733,7 @@ func GenSettingAttrWithMountPod(ctx context.Context, client *k8sclient.K8sClient
 	}
 
 	// get settings from secret
-	secretName := fmt.Sprintf("juicefs-%s-secret", mountPod.Labels[common.PodUniqueIdLabelKey])
+	secretName := MountPodSecretName(mountPod)
 	secret, err := client.GetSecret(ctx, secretName, mountPod.Namespace)
 	if err != nil {
 		log.Error(err, "Get secret error", "secret", secretName)
@@ -729,6 +745,10 @@ func GenSettingAttrWithMountPod(ctx context.Context, client *k8sclient.K8sClient
 			log.V(1).Info("Get node error, skip node-aware mount pod patch", "node", mountPod.Spec.NodeName, "error", err)
 		}
 	}
+	return RenewMountPodSetting(mountPod, pvc, pv, secret, custSecret, node)
+}
+
+func RenewMountPodSetting(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeClaim, pv *corev1.PersistentVolume, secret, custSecret *corev1.Secret, node *corev1.Node) (*JfsSetting, error) {
 	setting, err := RevertSettingWithNode(mountPod, pvc, pv, secret, custSecret, node)
 	if err != nil {
 		return nil, err

@@ -1003,63 +1003,12 @@ func (p *PodDriver) applyConfigPatch(ctx context.Context, pod *corev1.Pod) error
 		log.Error(err, "gen setting error")
 		return err
 	}
-	podBuilder := builder.NewPodBuilder(setting, 0)
-	setting.SecretName = fmt.Sprintf("juicefs-%s-secret", pod.Labels[common.PodUniqueIdLabelKey])
-	secret := podBuilder.NewSecret()
-	if setting.JuiceFSSecret != nil {
-		// regenerate pod spec
-		newPod, err := podBuilder.NewMountPod(pod.Name)
-		if err != nil {
-			return err
-		}
-		for k, v := range pod.Annotations {
-			if k == util.GetReferenceKey(v) {
-				newPod.Annotations[k] = v
-			}
-		}
-		newPod.Spec.Affinity = pod.Spec.Affinity
-		newPod.Spec.SchedulerName = pod.Spec.SchedulerName
-		newPod.Spec.Tolerations = util.CopySlice(pod.Spec.Tolerations)
-		newPod.Spec.NodeSelector = pod.Spec.NodeSelector
-		if err := resource.CreateOrUpdateSecret(ctx, p.Client, &secret); err != nil {
-			return err
-		}
-		pod.Spec = newPod.Spec
-		pod.ObjectMeta = newPod.ObjectMeta
-		return nil
+	newPod, secret, err := builder.BuildMountPodUpgrade(pod, setting, pod.Name)
+	if err != nil {
+		return err
 	}
-	attr := setting.Attr
-	newPod := pod.DeepCopy()
-	// update pod spec
-	newPod.Labels, newPod.Annotations = builder.GenMetadata(setting)
-	for k, v := range pod.Annotations {
-		if k == util.GetReferenceKey(v) {
-			newPod.Annotations[k] = v
-		}
-	}
-	newPod.Spec.HostAliases = attr.HostAliases
-	newPod.Spec.HostNetwork = attr.HostNetwork
-	newPod.Spec.HostPID = attr.HostPID
-	newPod.Spec.HostIPC = attr.HostIPC
-	newPod.Spec.DNSConfig = attr.DNSConfig
-	newPod.Spec.DNSPolicy = attr.DNSPolicy
-	if attr.TerminationGracePeriodSeconds != nil {
-		newPod.Spec.TerminationGracePeriodSeconds = attr.TerminationGracePeriodSeconds
-	}
-	newPod.Spec.Containers[0].Image = attr.Image
-	newPod.Spec.Containers[0].Env = pod.Spec.Containers[0].Env
-	newPod.Spec.Containers[0].LivenessProbe = attr.LivenessProbe
-	newPod.Spec.Containers[0].ReadinessProbe = attr.ReadinessProbe
-	newPod.Spec.Containers[0].StartupProbe = attr.StartupProbe
-	newPod.Spec.Containers[0].Lifecycle = attr.Lifecycle
-	newPod.Spec.Containers[0].Image = attr.Image
-	newPod.Spec.Containers[0].Resources = attr.Resources
-
-	resource.MergeEnvs(newPod, attr.Env)
-	resource.MergeMountOptions(newPod, setting)
-	resource.MergeVolumes(newPod, setting)
-	if setting.CustomerSecret != nil {
-		if err := resource.CreateOrUpdateSecret(ctx, p.Client, &secret); err != nil {
+	if secret != nil {
+		if err := resource.CreateOrUpdateSecret(ctx, p.Client, secret); err != nil {
 			return err
 		}
 	}

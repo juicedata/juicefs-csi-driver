@@ -133,6 +133,7 @@ func (api *API) Handle(group *gin.RouterGroup) {
 
 	podGroup := group.Group("/pod/:namespace/:name", api.getPodMiddileware())
 	podGroup.GET("/", api.getPodHandler())
+	podGroup.GET("/diff", api.getMountPodDiff())
 	podGroup.GET("/latestimage", api.getPodLatestImage())
 	podGroup.GET("/events", api.getPodEvents())
 	podGroup.GET("/logs/:container", api.getPodLogs())

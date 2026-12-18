@@ -581,4 +581,10 @@ export default {
   extraYamlFieldsHint: 'These advanced fields are preserved as-is; switch to the Yaml tab to inspect or edit them.',
   expandAllWarnings: 'Show all',
   collapseWarnings: 'Collapse',
+  diffCurrentConfig: 'Current',
+  diffTargetConfig: 'Target',
+  diffUnavailable: 'Configuration differences are unavailable for this target.',
+  diffNoChanges: 'No visible configuration differences found.',
+  diffNoUpgradeNeeded: 'The current configuration matches the target. No upgrade is needed.',
+  diffNoVisibleChanges: 'No visible configuration differences found. This upgrade may be triggered by a CSI driver version update or internal hash change.',
 }

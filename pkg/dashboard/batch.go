@@ -24,6 +24,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -32,6 +33,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/klog/v2"
@@ -40,10 +42,14 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/utils"
+	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/builder"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 )
 
-var batchLog = klog.NewKlogr().WithName("batch")
+var (
+	batchLog       = klog.NewKlogr().WithName("batch")
+	globalConfigMu sync.Mutex
+)
 
 const batchUpgradeTimeoutEnv = "BATCH_UPGRADE_TIMEOUT_SECONDS"
 
@@ -159,7 +165,7 @@ func (api *API) createMountPodUpgradeJob(c *gin.Context, req createJobReq, jobNa
 	if len(skippedPods) > 0 {
 		batchLog.Info("Skip pods already in ongoing upgrade jobs", "pods", skippedPods)
 	}
-	pods, _, err = api.genPodDiffs(c, pods, true)
+	pods, err = api.listPodsNeedingUpgrade(c, pods)
 	if err != nil {
 		c.String(500, "get pods diff configs error %v", err)
 		return
@@ -203,18 +209,33 @@ func (api *API) createMountPodUpgradeJob(c *gin.Context, req createJobReq, jobNa
 	})
 }
 
-func (api *API) createSidecarUpgradeJob(c *gin.Context, req createJobReq, jobName string, cmName string) {
-	if err := config.LoadFromConfigMap(c, api.client); err != nil {
+func (api *API) loadSidecarConfig(ctx context.Context) error {
+	if err := config.LoadFromConfigMap(ctx, api.client); err != nil {
 		if !k8serrors.IsNotFound(err) {
-			c.String(500, "load configmap error: %v", err)
-			return
+			return fmt.Errorf("load configmap error: %w", err)
 		}
 		batchLog.Info("global configmap not found, fallback to current in-memory config")
 	}
+	return nil
+}
 
-	eligibleTargets, skippedTargets, err := api.podSvc.ListSidecarUpgradeTargets(c, req.Namespace)
+func (api *API) sidecarUpgradeTargets(ctx context.Context, namespace string) ([]config.UpgradeTarget, []config.UpgradeTarget, error) {
+	globalConfigMu.Lock()
+	defer globalConfigMu.Unlock()
+	if err := api.loadSidecarConfig(ctx); err != nil {
+		return nil, nil, err
+	}
+	targets, skipped, err := api.podSvc.ListSidecarUpgradeTargets(ctx, namespace)
 	if err != nil {
-		c.String(500, "get sidecar upgrade targets error: %v", err)
+		return nil, nil, fmt.Errorf("get sidecar upgrade targets error: %w", err)
+	}
+	return targets, skipped, nil
+}
+
+func (api *API) createSidecarUpgradeJob(c *gin.Context, req createJobReq, jobName string, cmName string) {
+	eligibleTargets, skippedTargets, err := api.sidecarUpgradeTargets(c, req.Namespace)
+	if err != nil {
+		c.String(500, "%v", err)
 		return
 	}
 
@@ -282,17 +303,9 @@ func (api *API) listSidecarUpgradeTargets() gin.HandlerFunc {
 			c.String(400, "namespace is required")
 			return
 		}
-		if err := config.LoadFromConfigMap(c, api.client); err != nil {
-			if !k8serrors.IsNotFound(err) {
-				c.String(500, "load configmap error: %v", err)
-				return
-			}
-			batchLog.Info("global configmap not found, fallback to current in-memory config")
-		}
-
-		targets, _, err := api.podSvc.ListSidecarUpgradeTargets(c, namespace)
+		targets, _, err := api.sidecarUpgradeTargets(c, namespace)
 		if err != nil {
-			c.String(500, "get sidecar upgrade targets error: %v", err)
+			c.String(500, "%v", err)
 			return
 		}
 		targets, _, err = config.FilterTargetsNotInOngoingUpgrade(c, api.client, targets)
@@ -392,24 +405,22 @@ func (api *API) getUpgradeJob() gin.HandlerFunc {
 			c.String(500, "list pods error %v", err)
 			return
 		}
-		_, diffs, err := api.genPodDiffs(c, pods, false)
-		if err != nil {
-			c.String(500, "get pods diff configs error %v", err)
-			return
-		}
 		pageSize, err := strconv.ParseUint(c.Query("pageSize"), 10, 64)
 		if err != nil || pageSize == 0 {
-			pageSize = uint64(len(diffs))
+			pageSize = uint64(len(pods))
 		}
 		current, err := strconv.ParseUint(c.Query("current"), 10, 64)
 		if err != nil || current == 0 {
 			current = 1
 		}
-		diffPods := make([]PodDiff, 0)
-		for i := (current - 1) * pageSize; i < current*pageSize && i < uint64(len(diffs)); i++ {
-			diffPods = append(diffPods, diffs[i])
+		pagedPods := paginateSlice(pods, pageSize, current)
+		diffPods := make([]PodDiff, 0, len(pagedPods))
+		for _, po := range pagedPods {
+			diffPods = append(diffPods, PodDiff{
+				Pod: trimPodForDiffList(po),
+			})
 		}
-		c.IndentedJSON(200, map[string]interface{}{
+		c.JSON(200, map[string]interface{}{
 			"job":    job,
 			"config": conf,
 			"status": status,
@@ -443,17 +454,20 @@ func (api *API) getUpgradeJobDiff() gin.HandlerFunc {
 			c.IndentedJSON(200, gin.H{"diffs": map[string]config.SidecarUpgradeDiff{}})
 			return
 		}
-		if err := config.LoadFromConfigMap(c, api.client); err != nil {
-			if !k8serrors.IsNotFound(err) {
-				c.String(500, "load configmap error: %v", err)
-				return
+		diffs, err := func() (map[string]config.SidecarUpgradeDiff, error) {
+			globalConfigMu.Lock()
+			defer globalConfigMu.Unlock()
+			if err := api.loadSidecarConfig(c); err != nil {
+				return nil, err
 			}
-			batchLog.Info("global configmap not found, fallback to current in-memory config")
-		}
-
-		diffs, err := api.podSvc.ListSidecarUpgradeDiffs(c, conf.Namespace)
+			diffs, err := api.podSvc.ListSidecarUpgradeDiffs(c, conf.Namespace)
+			if err != nil {
+				return nil, fmt.Errorf("get sidecar upgrade diffs error %w", err)
+			}
+			return diffs, nil
+		}()
 		if err != nil {
-			c.String(500, "get sidecar upgrade diffs error %v", err)
+			c.String(500, "%v", err)
 			return
 		}
 		c.IndentedJSON(200, gin.H{"diffs": diffs})
@@ -755,29 +769,96 @@ type ListDiffPodResult struct {
 	Pods  []PodDiff `json:"pods"`
 }
 
-// genPodDiffs return mount pods with diff configs
-// mountPods: pods need to get diff configs
-// shouldDiff: should pass the pods which have no diff config
-func (api *API) genPodDiffs(ctx context.Context, mountPods []corev1.Pod, shouldDiff bool) ([]corev1.Pod, []PodDiff, error) {
-	// load config
-	if err := config.LoadFromConfigMap(ctx, api.client); err != nil {
-		pvLog.Error(err, "load config error")
-		return []corev1.Pod{}, []PodDiff{}, nil
+func trimPodForDiffList(po corev1.Pod) corev1.Pod {
+	return corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      po.Name,
+			Namespace: po.Namespace,
+			UID:       po.UID,
+		},
+		Spec: corev1.PodSpec{
+			NodeName: po.Spec.NodeName,
+		},
 	}
+}
 
-	// get pvc、pv、secret、node
+func paginateSlice[T any](items []T, pageSize, current uint64) []T {
+	total := uint64(len(items))
+	if total == 0 {
+		return []T{}
+	}
+	if pageSize == 0 {
+		pageSize = total
+	}
+	if current == 0 {
+		current = 1
+	}
+	offset := current - 1
+	if offset > total/pageSize {
+		return []T{}
+	}
+	start := offset * pageSize
+	if start >= total {
+		return []T{}
+	}
+	end := total
+	if pageSize < total-start {
+		end = start + pageSize
+	}
+	out := make([]T, end-start)
+	copy(out, items[start:end])
+	return out
+}
+
+func safeReNew(setting *config.JfsSetting, pod *corev1.Pod, pvc *corev1.PersistentVolumeClaim, pv *corev1.PersistentVolume, custSecret *corev1.Secret) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("renew setting panicked: %v", r)
+		}
+	}()
+	return setting.ReNew(pod, pvc, pv, custSecret)
+}
+
+func (api *API) previewMountPodUpgrade(
+	ctx context.Context, pod *corev1.Pod, pvc *corev1.PersistentVolumeClaim, pv *corev1.PersistentVolume,
+	secret, custSecret *corev1.Secret, node *corev1.Node,
+) (setting *config.JfsSetting, targetPod *corev1.Pod, targetSecret *corev1.Secret, err error) {
+	globalConfigMu.Lock()
+	defer globalConfigMu.Unlock()
+	if err := config.LoadFromConfigMap(ctx, api.client); err != nil && !k8serrors.IsNotFound(err) {
+		return nil, nil, nil, fmt.Errorf("load config error: %w", err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("preview upgrade for pod %s panicked: %v", pod.Name, r)
+		}
+	}()
+	setting, err = config.RenewMountPodSetting(pod, pvc, pv, secret, custSecret, node)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("renew setting for pod %s failed: %w", pod.Name, err)
+	}
+	targetPod, targetSecret, err = builder.BuildMountPodUpgrade(pod, setting, "")
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("build target mount pod for %s failed: %w", pod.Name, err)
+	}
+	if setting.JuiceFSSecret != nil && setting.Attr.JFSMountPriorityName != "" {
+		targetPod.Spec.PriorityClassName = setting.Attr.JFSMountPriorityName
+	}
+	return setting, targetPod, targetSecret, nil
+}
+
+func (api *API) fetchDiffResources(ctx context.Context, mountPods []corev1.Pod) ([]corev1.PersistentVolume, []corev1.PersistentVolumeClaim, []corev1.Secret, map[string]*corev1.Node, error) {
 	pvs, err := api.pvSvc.ListAllPVs(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	pvcs, err := api.pvcSvc.ListAllPVCs(ctx, pvs)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-
 	secrets, err := api.secretSvc.ListAllSecrets(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	nodeMap := make(map[string]*corev1.Node)
 	for _, pod := range mountPods {
@@ -793,56 +874,234 @@ func (api *API) genPodDiffs(ctx context.Context, mountPods []corev1.Pod, shouldD
 				nodeMap[pod.Spec.NodeName] = nil
 				continue
 			}
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		nodeMap[pod.Spec.NodeName] = node
 	}
-	return GenPodDiffs(mountPods, shouldDiff, pvs, pvcs, secrets, nodeMap)
+	return pvs, pvcs, secrets, nodeMap, nil
+}
+
+type diffResourceIndex struct {
+	pvMap              map[string]*corev1.PersistentVolume
+	pvcMap             map[string]*corev1.PersistentVolumeClaim
+	secretMap          map[string]*corev1.Secret
+	custSecretByNSName map[string]*corev1.Secret
+	custSecretByName   map[string]*corev1.Secret
+	nodeMap            map[string]*corev1.Node
+}
+
+func newDiffResourceIndex(pvs []corev1.PersistentVolume, pvcs []corev1.PersistentVolumeClaim, secrets []corev1.Secret, nodeMap map[string]*corev1.Node) *diffResourceIndex {
+	idx := &diffResourceIndex{
+		pvMap:              make(map[string]*corev1.PersistentVolume, len(pvs)),
+		pvcMap:             make(map[string]*corev1.PersistentVolumeClaim, len(pvcs)),
+		secretMap:          make(map[string]*corev1.Secret),
+		custSecretByNSName: make(map[string]*corev1.Secret, len(secrets)),
+		custSecretByName:   make(map[string]*corev1.Secret, len(secrets)),
+		nodeMap:            nodeMap,
+	}
+	for i := range pvs {
+		idx.pvMap[pvs[i].Name] = &pvs[i]
+	}
+	for i := range pvcs {
+		idx.pvcMap[pvcs[i].Spec.VolumeName] = &pvcs[i]
+	}
+	for i := range secrets {
+		s := &secrets[i]
+		if uid := getUniqueIdFromSecretName(s.Name); uid != "" {
+			idx.secretMap[uid] = s
+		}
+		idx.custSecretByNSName[s.Namespace+"/"+s.Name] = s
+		idx.custSecretByName[s.Name] = s
+	}
+	return idx
+}
+
+func (idx *diffResourceIndex) lookup(pod *corev1.Pod) (*corev1.PersistentVolume, *corev1.PersistentVolumeClaim, *corev1.Secret, *corev1.Secret, *corev1.Node) {
+	pvName := config.MountPodPVName(pod)
+	pv := idx.pvMap[pvName]
+	pvc := idx.pvcMap[pvName]
+	uniqueId := pod.Labels[common.PodUniqueIdLabelKey]
+	if uniqueId == "" {
+		uniqueId = pod.Annotations[common.UniqueId]
+	}
+	pvcSecret := idx.secretMap[uniqueId]
+	var custSecret *corev1.Secret
+	if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
+		ref := pv.Spec.CSI.NodePublishSecretRef
+		if ref.Namespace != "" {
+			custSecret = idx.custSecretByNSName[ref.Namespace+"/"+ref.Name]
+		}
+		if custSecret == nil {
+			custSecret = idx.custSecretByName[ref.Name]
+		}
+	}
+	return pv, pvc, pvcSecret, custSecret, idx.nodeMap[pod.Spec.NodeName]
+}
+
+// listPodsNeedingUpgrade filters mountPods down to those whose renewed config
+// hash differs from the running pod's juicefs-hash label.
+func (api *API) listPodsNeedingUpgrade(ctx context.Context, mountPods []corev1.Pod) ([]corev1.Pod, error) {
+	if len(mountPods) == 0 {
+		return []corev1.Pod{}, nil
+	}
+	pvs, pvcs, secrets, nodeMap, err := api.fetchDiffResources(ctx, mountPods)
+	if err != nil {
+		return nil, err
+	}
+	idx := newDiffResourceIndex(pvs, pvcs, secrets, nodeMap)
+
+	globalConfigMu.Lock()
+	defer globalConfigMu.Unlock()
+
+	if err := config.LoadFromConfigMap(ctx, api.client); err != nil {
+		pvLog.Error(err, "load config error")
+		return []corev1.Pod{}, nil
+	}
+
+	needUpdatePods := make([]corev1.Pod, 0)
+	for _, pod := range mountPods {
+		po := pod
+		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po)
+
+		newSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
+		if err != nil {
+			batchLog.Error(err, "revert setting for pod failed, skip", "pod", po.Name)
+			continue
+		}
+		if err = safeReNew(newSetting, &po, pvc, pv, custSecret); err != nil {
+			batchLog.Error(err, "renew setting for pod failed, skip", "pod", po.Name)
+			continue
+		}
+		if newSetting.HashVal != po.Labels[common.PodJuiceHashLabelKey] {
+			needUpdatePods = append(needUpdatePods, po)
+		}
+	}
+	return needUpdatePods, nil
+}
+
+// getMountPodDiff computes the normalized diff between a single running mount
+// pod and the target mount pod that would be created under the latest config.
+func (api *API) getMountPodDiff() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rawPod, ok := podFromContext(c)
+		if !ok {
+			return
+		}
+		if rawPod.Labels[common.PodTypeKey] != common.PodTypeValue {
+			c.String(400, "pod %s is not a mount pod", rawPod.Name)
+			return
+		}
+		pod := rawPod.DeepCopy()
+		pvName := config.MountPodPVName(pod)
+		if pvName == "" {
+			pvName = pod.Labels[common.PodUniqueIdLabelKey]
+		}
+
+		var pv *corev1.PersistentVolume
+		var pvc *corev1.PersistentVolumeClaim
+		var pvcSecret *corev1.Secret
+		var custSecret *corev1.Secret
+		var node *corev1.Node
+
+		if pvName != "" {
+			var pvObj corev1.PersistentVolume
+			if err := api.cachedReader.Get(c, types.NamespacedName{Name: pvName}, &pvObj); err == nil {
+				pv = &pvObj
+			} else if !k8serrors.IsNotFound(err) {
+				batchLog.Error(err, "get pv for pod diff failed", "pod", pod.Name, "pv", pvName)
+			}
+
+			if pv != nil && pv.Spec.ClaimRef != nil && pv.Spec.ClaimRef.Name != "" {
+				var pvcObj corev1.PersistentVolumeClaim
+				if err := api.cachedReader.Get(c, types.NamespacedName{
+					Namespace: pv.Spec.ClaimRef.Namespace,
+					Name:      pv.Spec.ClaimRef.Name,
+				}, &pvcObj); err == nil {
+					pvc = &pvcObj
+				} else if !k8serrors.IsNotFound(err) {
+					batchLog.Error(err, "get pvc for pod diff failed", "pod", pod.Name, "pvc", pv.Spec.ClaimRef.Name)
+				}
+			}
+
+			var secObj corev1.Secret
+			secName := config.MountPodSecretName(pod)
+			if err := api.cachedReader.Get(c, types.NamespacedName{
+				Namespace: pod.Namespace,
+				Name:      secName,
+			}, &secObj); err == nil {
+				pvcSecret = &secObj
+			} else if !k8serrors.IsNotFound(err) {
+				batchLog.Error(err, "get mount secret for pod diff failed", "pod", pod.Name, "secret", secName)
+			}
+
+			if pv != nil && pv.Spec.ClaimRef != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
+				ref := pv.Spec.CSI.NodePublishSecretRef
+				var custObj corev1.Secret
+				if err := api.cachedReader.Get(c, types.NamespacedName{
+					Namespace: ref.Namespace,
+					Name:      ref.Name,
+				}, &custObj); err == nil {
+					custSecret = &custObj
+				} else if !k8serrors.IsNotFound(err) {
+					batchLog.Error(err, "get customer secret for pod diff failed", "pod", pod.Name, "secret", ref.Namespace+"/"+ref.Name)
+				}
+			}
+		}
+
+		if pod.Spec.NodeName != "" {
+			if n, err := api.client.GetNodeByCache(c, pod.Spec.NodeName); err == nil {
+				node = n
+			} else if !k8serrors.IsNotFound(err) {
+				batchLog.Error(err, "get node for pod diff failed", "pod", pod.Name, "node", pod.Spec.NodeName)
+			}
+		}
+
+		newSetting, targetPod, targetSecret, err := api.previewMountPodUpgrade(c, pod, pvc, pv, pvcSecret, custSecret, node)
+		if err != nil {
+			c.String(500, "%v", err)
+			return
+		}
+
+		needUpgrade := newSetting.HashVal != pod.Labels[common.PodJuiceHashLabelKey]
+		resp := buildMountPodDiff(pod, targetPod, pvcSecret, targetSecret, newSetting, needUpgrade)
+		c.JSON(200, resp)
+	}
 }
 
 // used in kubectl plugin
 func GenPodDiffs(mountPods []corev1.Pod, shouldDiff bool, pvs []corev1.PersistentVolume, pvcs []corev1.PersistentVolumeClaim, secrets []corev1.Secret, nodeMap map[string]*corev1.Node) ([]corev1.Pod, []PodDiff, error) {
-	pvMap := make(map[string]*corev1.PersistentVolume)
-	pvcMap := make(map[string]*corev1.PersistentVolumeClaim)
-	secretMap := make(map[string]*corev1.Secret)
-	custSecretMap := make(map[string]*corev1.Secret)
-	for _, pv := range pvs {
-		pvMap[pv.Name] = &pv
-	}
-	for _, pvc := range pvcs {
-		pvc2 := pvc
-		pvcMap[pvc.Spec.VolumeName] = &pvc2
-	}
-	for _, secret := range secrets {
-		secret2 := secret
-		uniqueId := getUniqueIdFromSecretName(secret2.Name)
-		if uniqueId != "" {
-			secretMap[uniqueId] = &secret2
-		}
-		custSecretMap[secret2.Name] = &secret2
-	}
+	idx := newDiffResourceIndex(pvs, pvcs, secrets, nodeMap)
 
 	var needUpdatePods []corev1.Pod
 	var podDiffs []PodDiff
 	for _, pod := range mountPods {
 		po := pod
-		pv := pvMap[po.Annotations[common.UniqueId]]
-		var custSecret *corev1.Secret
-		if pv != nil && pv.Spec.CSI != nil && pv.Spec.CSI.NodePublishSecretRef != nil {
-			custSecret = custSecretMap[pv.Spec.CSI.NodePublishSecretRef.Name]
-		}
-		diff, err := DiffConfigWithNode(&po, pv, pvcMap[po.Annotations[common.UniqueId]], secretMap[po.Annotations[common.UniqueId]], custSecret, nodeMap[po.Spec.NodeName])
+		pv, pvc, pvcSecret, custSecret, node := idx.lookup(&po)
+
+		newSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
-			return nil, nil, err
+			batchLog.Error(err, "revert setting for pod failed, skip", "pod", po.Name)
+			continue
 		}
+		if err = safeReNew(newSetting, &po, pvc, pv, custSecret); err != nil {
+			batchLog.Error(err, "renew setting for pod failed, skip", "pod", po.Name)
+			continue
+		}
+		diff := newSetting.HashVal != po.Labels[common.PodJuiceHashLabelKey]
 		if !diff && shouldDiff {
 			// no diff config and should diff, skip
 			continue
 		}
-		oldSetting, newSetting, err := config.GetDiffWithNode(&po, pvcMap[po.Annotations[common.UniqueId]], pv, secretMap[po.Annotations[common.UniqueId]], custSecret, nodeMap[po.Spec.NodeName])
+
+		oldSetting, err := config.RevertSettingWithNode(&po, pvc, pv, pvcSecret, custSecret, node)
 		if err != nil {
-			return nil, nil, err
+			batchLog.Error(err, "revert old setting for pod failed, skip", "pod", po.Name)
+			continue
 		}
+
+		newSetting = newSetting.Safe(oldSetting)
+		oldSetting = oldSetting.Safe(nil)
+
 		needUpdatePods = append(needUpdatePods, po)
 		pd := PodDiff{
 			Pod:        po,
