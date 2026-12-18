@@ -262,6 +262,41 @@ func TestAddRefOfMount(t *testing.T) {
 	}
 }
 
+func TestAddRefOfMountForgetsStagingFlushWarning(t *testing.T) {
+	p := &PodMount{
+		log:       klog.NewKlogr(),
+		K8sClient: &k8sclient.K8sClient{Interface: fake.NewSimpleClientset()},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "juicefs-test-node-flushing",
+			Namespace: jfsConfig.Namespace,
+			Annotations: map[string]string{
+				common.FlushStagingKey:       common.True,
+				common.FlushStagingWarnAtKey: time.Now().UTC().Format(time.RFC3339),
+			},
+		},
+	}
+	if _, err := p.K8sClient.CreatePod(context.TODO(), pod); err != nil {
+		t.Fatalf("create pod: %v", err)
+	}
+
+	if err := p.AddRefOfMount(context.TODO(), "/mnt/abc", pod.Name); err != nil {
+		t.Fatalf("AddRefOfMount() error = %v", err)
+	}
+
+	got, err := p.K8sClient.GetPod(context.TODO(), pod.Name, jfsConfig.Namespace)
+	if err != nil {
+		t.Fatalf("get pod: %v", err)
+	}
+	if _, ok := got.Annotations[common.FlushStagingWarnAtKey]; ok {
+		t.Errorf("AddRefOfMount() kept %s: %v", common.FlushStagingWarnAtKey, got.Annotations)
+	}
+	if got.Annotations[common.FlushStagingKey] != common.True {
+		t.Errorf("AddRefOfMount() changed %s: %v", common.FlushStagingKey, got.Annotations)
+	}
+}
+
 func TestAddRefOfMountWithMock(t *testing.T) {
 	Convey("Test AddRefOfMount", t, func() {
 		Convey("get pod error", func() {

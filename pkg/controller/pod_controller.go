@@ -137,6 +137,17 @@ func (m *PodController) Reconcile(ctx context.Context, request reconcile.Request
 		podCtrlLog.Error(err, "Driver check pod error", "podName", mountPod.Name)
 		return reconcile.Result{}, err
 	}
+	return requeueOf(mountPod, result)
+}
+
+// requeueOf decides when to reconcile the mount pod again
+func requeueOf(mountPod *corev1.Pod, result Result) (reconcile.Result, error) {
+	if result.RequeueAfter > 0 {
+		return reconcile.Result{
+			Requeue:      true,
+			RequeueAfter: result.RequeueAfter,
+		}, nil
+	}
 	if mountPod.Annotations[common.DeleteDelayAtKey] != "" {
 		// if mount pod set delay deleted, requeue after delay time
 		delayAtStr := mountPod.Annotations[common.DeleteDelayAtKey]
