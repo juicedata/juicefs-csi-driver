@@ -40,6 +40,7 @@ import (
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/utils"
+	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/grace"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
@@ -455,4 +456,14 @@ func (s *CachePodService) ListAllAppPods(ctx context.Context) ([]corev1.Pod, err
 		}
 	}
 	return pods, ctx.Err()
+}
+
+// GetMountOptions delegates to podService as it inspects live container processes.
+func (s *CachePodService) GetMountOptions(ctx context.Context, pod *corev1.Pod, container string) (*grace.MountOptionsState, error) {
+	return s.podService.GetMountOptions(ctx, pod, container)
+}
+
+// ApplyMountOptions delegates to podService as it interacts with live container processes.
+func (s *CachePodService) ApplyMountOptions(ctx context.Context, pod *corev1.Pod, container string, req grace.ApplyMountOptionsRequest) (*grace.ApplyMountOptionsResult, error) {
+	return s.podService.ApplyMountOptions(ctx, pod, container, req)
 }

@@ -35,6 +35,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/utils"
+	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/grace"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 	"github.com/juicedata/juicefs-csi-driver/pkg/sidecar"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
@@ -723,4 +724,12 @@ func (s *podService) ListAllAppPods(ctx context.Context) ([]corev1.Pod, error) {
 		}
 	}
 	return pods, nil
+}
+
+func (s *podService) GetMountOptions(ctx context.Context, pod *corev1.Pod, container string) (*grace.MountOptionsState, error) {
+	return grace.NewMountOptionsTuner(s.k8sClient).InspectMountOptions(ctx, pod, container)
+}
+
+func (s *podService) ApplyMountOptions(ctx context.Context, pod *corev1.Pod, container string, req grace.ApplyMountOptionsRequest) (*grace.ApplyMountOptionsResult, error) {
+	return grace.NewMountOptionsTuner(s.k8sClient).ApplyMountOptions(ctx, pod, container, req)
 }

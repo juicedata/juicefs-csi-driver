@@ -20,6 +20,7 @@ import (
 	"context"
 	"io"
 	"path"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
@@ -35,6 +36,11 @@ import (
 
 func (s *podService) WatchPodLogs(c *gin.Context, namespace, name, container string) error {
 	var lines int64 = 100
+	if tailStr := c.Query("tailLines"); tailStr != "" {
+		if parsed, err := strconv.ParseInt(tailStr, 10, 64); err == nil && parsed >= 0 {
+			lines = parsed
+		}
+	}
 	previousStr := c.Query("previous")
 	previous := false
 	if previousStr == "true" {
@@ -46,6 +52,11 @@ func (s *podService) WatchPodLogs(c *gin.Context, namespace, name, container str
 		TailLines: &lines,
 		Follow:    true,
 		Previous:  previous,
+	}
+	if sinceStr := c.Query("sinceSeconds"); sinceStr != "" {
+		if sec, err := strconv.ParseInt(sinceStr, 10, 64); err == nil && sec > 0 {
+			podLogOpts.SinceSeconds = &sec
+		}
 	}
 
 	websocket.Handler(func(ws *websocket.Conn) {

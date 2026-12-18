@@ -19,7 +19,13 @@ import { PageContainer } from '@ant-design/pro-components'
 import { union } from 'lodash'
 import { FormattedMessage } from 'react-intl'
 
-import { Containers, EventTable, PodBasic, PodsTable } from '@/components'
+import {
+  Containers,
+  EventTable,
+  PodBasic,
+  PodMountOptionsCard,
+  PodsTable,
+} from '@/components'
 import VolumeMountsTable from '@/components/volumeMounts-table.tsx'
 import { useAppPod } from '@/hooks/use-api'
 
@@ -48,30 +54,33 @@ const PodDetail: React.FC<{
         subTitle: namespace,
       }}
     >
-      <PodBasic pod={data} />
-      <Containers
-        pod={data}
-        containerStatuses={union(
-          data.status?.containerStatuses,
-          data.status?.initContainerStatuses,
-        )}
-      />
-      <PodsTable
-        title="App Pods"
-        source="pod"
-        type="apppods"
-        namespace={namespace!}
-        name={name!}
-      />
-      <VolumeMountsTable title="Volumes" pod={data} />
-      <PodsTable
-        title="CSI Node Pod"
-        source="pod"
-        type="csi-nodes"
-        namespace={namespace!}
-        name={name!}
-      />
-      <EventTable source="pod" name={name!} namespace={namespace!} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <PodBasic pod={data} />
+        <PodMountOptionsCard pod={data} />
+        <Containers
+          pod={data}
+          containerStatuses={union(
+            data.status?.containerStatuses,
+            data.status?.initContainerStatuses,
+          )}
+        />
+        <PodsTable
+          title="App Pods"
+          source="pod"
+          type="apppods"
+          namespace={namespace!}
+          name={name!}
+        />
+        <VolumeMountsTable title="Volumes" pod={data} />
+        <PodsTable
+          title="CSI Node Pod"
+          source="pod"
+          type="csi-nodes"
+          namespace={namespace!}
+          name={name!}
+        />
+        <EventTable source="pod" name={name!} namespace={namespace!} />
+      </div>
     </PageContainer>
   )
 })

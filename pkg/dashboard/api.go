@@ -145,6 +145,8 @@ func (api *API) Handle(group *gin.RouterGroup) {
 	podGroup.GET("/node", api.getPodNode())
 	podGroup.GET("/downloadDebugFile", api.downloadDebugFile())
 	podGroup.GET("/downloadAllDebugInfo", api.downloadDebugInfo())
+	podGroup.GET("/mount-options/:container", api.getPodMountOptions())
+	podGroup.PUT("/mount-options/:container", api.applyPodMountOptions())
 
 	pvGroup := group.Group("/pv/:name", api.getPVMiddileware())
 	pvGroup.GET("/", api.getPVHandler())

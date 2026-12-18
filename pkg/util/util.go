@@ -798,8 +798,10 @@ func supportUpgradeBinary(v ClientVersion) bool {
 
 type JuiceConf struct {
 	Meta struct {
-		Sid uint64
+		Sid  uint64
+		Args string
 	}
+	Version   string
 	Pid       int
 	PPid      int
 	CommPath  string // e.g. /tmp/fuse_fd_comm.355135

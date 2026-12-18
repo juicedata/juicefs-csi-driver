@@ -302,16 +302,7 @@ func (g *GraceUpgrade) sighup(ctx context.Context, pod *corev1.Pod, containerNam
 	if g == nil || g.client == nil {
 		return fmt.Errorf("grace upgrade client is nil")
 	}
-	if _, stderr, err := g.client.ExecuteInContainer(
-		ctx,
-		pod.Name,
-		pod.Namespace,
-		containerName,
-		[]string{"kill", "-s", "SIGHUP", fmt.Sprintf("%d", pid)},
-	); err != nil {
-		return fmt.Errorf("send SIGHUP failed: %v, stderr: %s", err, stderr)
-	}
-	return nil
+	return sendContainerSighup(ctx, g.client, pod, containerName, pid)
 }
 
 func TriggerShutdown(socketPath string, name string, recreateFlag bool, timeout time.Duration) error {
