@@ -384,7 +384,8 @@ func execAllowed(pod *corev1.Pod, container, sysNamespace string) bool {
 	case pod.Labels[common.CSINodeLabelKey] == common.CSINodeLabelValue,
 		pod.Labels[common.CSINodeLabelKey] == "juicefs-csi-controller":
 		return pod.Namespace == sysNamespace
-	case pod.Labels["app.kubernetes.io/managed-by"] == "juicefs-operator":
+	case pod.Labels["app.kubernetes.io/managed-by"] == "juicefs-operator" ||
+		grace.IsCacheGroupWorkerPod(pod):
 		// cache group workers, warmup, sync and clean cache pods of juicefs-operator
 		return true
 	case pod.Labels[common.InjectSidecarDone] == common.True:
@@ -392,6 +393,28 @@ func execAllowed(pod *corev1.Pod, container, sysNamespace string) bool {
 			return true
 		}
 		// the VCI serverless sidecar is named jfs-mount-<pvc name>
+		return pod.Annotations[builder.VCIANNOKey] == builder.VCIANNOValue &&
+			strings.HasPrefix(container, common.MountContainerName+"-")
+	}
+	return false
+}
+
+// debugFileDownloadAllowed reports whether the dashboard may download /debug/*.zip
+// from the given container. Unlike execAllowed, it excludes CSI/dashboard system
+// containers and limits downloads to JuiceFS mount, CacheGroup worker, and sidecar containers.
+func debugFileDownloadAllowed(pod *corev1.Pod, container, sysNamespace string) bool {
+	if !runningContainer(pod, container) {
+		return false
+	}
+	switch {
+	case pod.Labels[common.PodTypeKey] == common.PodTypeValue:
+		return sysNamespace == "" || pod.Namespace == sysNamespace
+	case grace.IsCacheGroupWorkerPod(pod):
+		return true
+	case pod.Labels[common.InjectSidecarDone] == common.True:
+		if config.IsSidecarContainerName(container) {
+			return true
+		}
 		return pod.Annotations[builder.VCIANNOKey] == builder.VCIANNOValue &&
 			strings.HasPrefix(container, common.MountContainerName+"-")
 	}
@@ -468,6 +491,10 @@ func (api *API) downloadDebugFile() gin.HandlerFunc {
 		}
 		if !runningContainer(pod, container) {
 			c.String(404, "container %s not found", container)
+			return
+		}
+		if !debugFileDownloadAllowed(pod, container, api.sysNamespace) {
+			c.String(403, "debug file download is only allowed on JuiceFS mount containers")
 			return
 		}
 		c.Header("Content-Disposition", "attachment; filename="+namespace+"_"+name+"_"+"debug.zip")

@@ -17,15 +17,17 @@ limitations under the License.
 package grace
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	operatorcommon "github.com/juicedata/juicefs-operator/pkg/common"
 
@@ -38,8 +40,10 @@ import (
 
 const (
 	defaultMountArgsPollInterval    = 500 * time.Millisecond
+	defaultMountArgsInspectTimeout  = 15 * time.Second
 	defaultMountArgsRestartTimeout  = 30 * time.Second
 	defaultMountArgsStabilityWindow = 3200 * time.Millisecond
+	maxRestartLogBufferBytes        = 32 * 1024
 	mountArgsRollbackMarker         = "rollback to previous args"
 	mountArgsFlushFailedMarker      = "flush buffered data failed:"
 )
@@ -139,6 +143,7 @@ type ApplyMountOptionsResult struct {
 type MountOptionsTuner struct {
 	Client          *k8s.K8sClient
 	PollInterval    time.Duration
+	InspectTimeout  time.Duration
 	RestartTimeout  time.Duration
 	StabilityWindow time.Duration
 }
@@ -147,6 +152,7 @@ func NewMountOptionsTuner(client *k8s.K8sClient) *MountOptionsTuner {
 	return &MountOptionsTuner{
 		Client:          client,
 		PollInterval:    defaultMountArgsPollInterval,
+		InspectTimeout:  defaultMountArgsInspectTimeout,
 		RestartTimeout:  defaultMountArgsRestartTimeout,
 		StabilityWindow: defaultMountArgsStabilityWindow,
 	}
@@ -317,11 +323,11 @@ func ParseOptionsFromMountArgv(argv []string) ([]string, error) {
 }
 
 // ValidateAndBuildMountOptions validates requested mount options against the
-// pod's baseline mount options, enforcing CSI and FUSE_INIT safety boundaries.
-func ValidateAndBuildMountOptions(baselineOpts, requestedOpts []string) ([]string, error) {
-	baselineOpts = normalizeMountOptions(baselineOpts)
+// active worker's current mount options, enforcing CSI and FUSE_INIT safety boundaries.
+func ValidateAndBuildMountOptions(currentOpts, requestedOpts []string) ([]string, error) {
+	currentOpts = normalizeMountOptions(currentOpts)
 	baseLocked := make(map[string][]string)
-	for _, opt := range baselineOpts {
+	for _, opt := range currentOpts {
 		k := optionKey(opt)
 		if _, locked := immutableMountOptionKeys[k]; locked {
 			baseLocked[k] = append(baseLocked[k], opt)
@@ -388,9 +394,36 @@ func ValidateAndBuildMountOptions(baselineOpts, requestedOpts []string) ([]strin
 	return normalizeMountOptions(all), nil
 }
 
+// BuildResetMountOptions resets adjustable mount options to the pod spec baseline
+// while preserving the active worker's immutable options (for example, an operator-added
+// decommission flag on a draining CacheGroup worker).
+func BuildResetMountOptions(currentOpts, baselineOpts []string) ([]string, error) {
+	currentOpts = normalizeMountOptions(currentOpts)
+	baselineOpts = normalizeMountOptions(baselineOpts)
+	requested := make([]string, 0, len(currentOpts)+len(baselineOpts))
+	for _, opt := range currentOpts {
+		if _, locked := immutableMountOptionKeys[optionKey(opt)]; locked {
+			requested = append(requested, opt)
+		}
+	}
+	for _, opt := range baselineOpts {
+		if _, locked := immutableMountOptionKeys[optionKey(opt)]; !locked {
+			requested = append(requested, opt)
+		}
+	}
+	return ValidateAndBuildMountOptions(currentOpts, requested)
+}
+
 // InspectMountOptions inspects the pod's active mount worker state and baseline
 // options without mutating any Kubernetes object.
 func (t *MountOptionsTuner) InspectMountOptions(ctx context.Context, pod *corev1.Pod, containerName string) (*MountOptionsState, error) {
+	inspectTimeout := t.InspectTimeout
+	if inspectTimeout <= 0 {
+		inspectTimeout = defaultMountArgsInspectTimeout
+	}
+	ctx, cancel := withDefaultTimeout(ctx, inspectTimeout)
+	defer cancel()
+
 	spec, err := parseBaselineMountSpec(pod, containerName)
 	if err != nil {
 		return nil, err
@@ -504,10 +537,13 @@ func (t *MountOptionsTuner) ApplyMountOptions(ctx context.Context, pod *corev1.P
 
 	var targetOpts []string
 	if req.Reset {
-		targetOpts = append([]string(nil), state.BaselineOptions...)
-		logStep("Resetting mount options to pod spec baseline")
+		targetOpts, err = BuildResetMountOptions(state.CurrentOptions, state.BaselineOptions)
+		if err != nil {
+			return nil, err
+		}
+		logStep("Resetting adjustable mount options to pod spec baseline")
 	} else {
-		targetOpts, err = ValidateAndBuildMountOptions(state.BaselineOptions, req.Options)
+		targetOpts, err = ValidateAndBuildMountOptions(state.CurrentOptions, req.Options)
 		if err != nil {
 			return nil, err
 		}
@@ -519,21 +555,6 @@ func (t *MountOptionsTuner) ApplyMountOptions(ctx context.Context, pod *corev1.P
 		return &ApplyMountOptionsResult{State: state, Logs: logs}, nil
 	}
 
-	targetArgv := []string{spec.binary, spec.source, spec.mountPath, "-o", strings.Join(targetOpts, ",")}
-	restartFile := sidecarRestartArgsPath(state.SupervisorPID)
-	logStep("Writing temporary restart args to %s (supervisor PID=%d, worker PID=%d)", restartFile, state.SupervisorPID, state.WorkerPID)
-	if err := writeContainerRestartArgs(ctx, t.Client, pod, containerName, state.SupervisorPID, targetArgv); err != nil {
-		return nil, err
-	}
-	defer removeContainerRestartArgs(context.WithoutCancel(ctx), t.Client, pod, containerName, state.SupervisorPID)
-
-	sighupAt := metav1.NewTime(time.Now().Add(-time.Second))
-	oldWorkerPID := state.WorkerPID
-	logStep("Sending SIGHUP to worker process %d", oldWorkerPID)
-	if err := sendContainerSighup(ctx, t.Client, pod, containerName, oldWorkerPID); err != nil {
-		return nil, err
-	}
-
 	pollInterval := t.PollInterval
 	if pollInterval <= 0 {
 		pollInterval = defaultMountArgsPollInterval
@@ -542,24 +563,44 @@ func (t *MountOptionsTuner) ApplyMountOptions(ctx context.Context, pod *corev1.P
 	if restartTimeout <= 0 {
 		restartTimeout = defaultMountArgsRestartTimeout
 	}
-
-	waitCtx, cancelWait := context.WithTimeout(ctx, restartTimeout)
-	defer cancelWait()
-	newPID, err := t.waitForWorkerReplacement(waitCtx, pod, containerName, spec.mountPath, oldWorkerPID, sighupAt, pollInterval)
-	if err != nil {
-		return nil, err
-	}
-	logStep("Detected new worker process PID=%d; verifying stability across 3s rollback window...", newPID)
-
 	stability := t.StabilityWindow
 	if stability < 0 {
 		stability = 0
 	} else if stability == 0 {
 		stability = defaultMountArgsStabilityWindow
 	}
+
+	targetArgv := []string{spec.binary, spec.source, spec.mountPath, "-o", strings.Join(targetOpts, ",")}
+	restartFile := sidecarRestartArgsPath(state.SupervisorPID)
+	logStep("Writing temporary restart args to %s (supervisor PID=%d, worker PID=%d)", restartFile, state.SupervisorPID, state.WorkerPID)
+	if err := writeContainerRestartArgs(ctx, t.Client, pod, containerName, state.SupervisorPID, targetArgv); err != nil {
+		return nil, err
+	}
+	defer removeContainerRestartArgs(context.WithoutCancel(ctx), t.Client, pod, containerName, state.SupervisorPID)
+
+	logWatcher := startMountRestartLogWatcher(ctx, t.Client, pod.Namespace, pod.Name, containerName, restartTimeout+stability+defaultMountArgsInspectTimeout)
+	defer logWatcher.Close()
+
+	oldWorkerPID := state.WorkerPID
+	logStep("Sending SIGHUP to worker process %d", oldWorkerPID)
+	if err := sendContainerSighup(ctx, t.Client, pod, containerName, oldWorkerPID); err != nil {
+		return nil, err
+	}
+
+	waitCtx, cancelWait := context.WithTimeout(ctx, restartTimeout)
+	defer cancelWait()
+	newPID, err := t.waitForWorkerReplacement(waitCtx, pod, containerName, spec.mountPath, oldWorkerPID, pollInterval, logWatcher)
+	if err != nil {
+		return nil, err
+	}
+	logStep("Detected new worker process PID=%d; verifying stability across 3s rollback window...", newPID)
+
 	if stability > 0 {
 		timer := time.NewTimer(stability)
 		select {
+		case err := <-logWatcher.ErrCh():
+			timer.Stop()
+			return nil, err
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, ctx.Err()
@@ -567,10 +608,8 @@ func (t *MountOptionsTuner) ApplyMountOptions(ctx context.Context, pod *corev1.P
 		}
 	}
 
-	if podLogs, logErr := getContainerLogsSince(ctx, t.Client, pod.Namespace, pod.Name, containerName, sighupAt); logErr == nil && podLogs != "" {
-		if err := checkMountRestartLogErrors(podLogs); err != nil {
-			return nil, err
-		}
+	if err := logWatcher.Err(); err != nil {
+		return nil, err
 	}
 
 	if err := verifyContainerMountRootInode(ctx, t.Client, pod, containerName, spec.mountPath); err != nil {
@@ -608,14 +647,124 @@ func (t *MountOptionsTuner) ApplyMountOptions(ctx context.Context, pod *corev1.P
 	}, nil
 }
 
+type mountRestartLogWatcher struct {
+	cancel    context.CancelFunc
+	rc        io.ReadCloser
+	closeOnce sync.Once
+	errCh     chan error
+	doneCh    chan struct{}
+	mu        sync.Mutex
+	err       error
+}
+
+func startMountRestartLogWatcher(ctx context.Context, client *k8s.K8sClient, namespace, podName, containerName string, maxDuration time.Duration) *mountRestartLogWatcher {
+	if client == nil {
+		return nil
+	}
+	watchCtx, cancel := withDefaultTimeout(ctx, maxDuration)
+	var zero int64
+	rc, err := client.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{
+		Container: containerName,
+		Follow:    true,
+		TailLines: &zero,
+	}).Stream(watchCtx)
+	if err != nil {
+		cancel()
+		log.Info("failed to stream mount restart logs", "pod", podName, "container", containerName, "error", err)
+		return nil
+	}
+	return newMountRestartLogWatcher(watchCtx, cancel, rc)
+}
+
+func newMountRestartLogWatcher(ctx context.Context, cancel context.CancelFunc, rc io.ReadCloser) *mountRestartLogWatcher {
+	w := &mountRestartLogWatcher{
+		cancel: cancel,
+		rc:     rc,
+		errCh:  make(chan error, 1),
+		doneCh: make(chan struct{}),
+	}
+	go func() {
+		defer close(w.doneCh)
+		defer w.closeReader()
+
+		reader := bufio.NewReaderSize(rc, 4096)
+		var buf strings.Builder
+		for {
+			line, readErr := reader.ReadString('\n')
+			if line != "" {
+				if len(line) > maxRestartLogBufferBytes {
+					line = line[len(line)-maxRestartLogBufferBytes:]
+				}
+				if buf.Len()+len(line) > maxRestartLogBufferBytes {
+					combined := buf.String() + line
+					cut := combined[len(combined)-maxRestartLogBufferBytes:]
+					if nl := strings.IndexByte(cut, '\n'); nl >= 0 && nl+1 < len(cut) {
+						cut = cut[nl+1:]
+					}
+					buf.Reset()
+					buf.WriteString(cut)
+				} else {
+					buf.WriteString(line)
+				}
+				if strings.Contains(line, sidecarFuseBusyMarker) ||
+					strings.Contains(line, mountArgsFlushFailedMarker) ||
+					strings.Contains(line, mountArgsRollbackMarker) {
+					if checkErr := checkMountRestartLogErrors(buf.String()); checkErr != nil {
+						w.mu.Lock()
+						w.err = checkErr
+						w.mu.Unlock()
+						w.errCh <- checkErr
+						return
+					}
+				}
+			}
+			if readErr != nil || ctx.Err() != nil {
+				return
+			}
+		}
+	}()
+	return w
+}
+
+func (w *mountRestartLogWatcher) closeReader() {
+	w.closeOnce.Do(func() {
+		_ = w.rc.Close()
+	})
+}
+
+func (w *mountRestartLogWatcher) Close() {
+	if w == nil {
+		return
+	}
+	w.cancel()
+	w.closeReader()
+	<-w.doneCh
+}
+
+func (w *mountRestartLogWatcher) Err() error {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
+}
+
+func (w *mountRestartLogWatcher) ErrCh() <-chan error {
+	if w == nil {
+		return nil
+	}
+	return w.errCh
+}
+
 func (t *MountOptionsTuner) waitForWorkerReplacement(
 	ctx context.Context,
 	pod *corev1.Pod,
 	containerName string,
 	mountPath string,
 	oldWorkerPID int,
-	sighupAt metav1.Time,
 	pollInterval time.Duration,
+	logWatcher *mountRestartLogWatcher,
 ) (int, error) {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
@@ -623,10 +772,8 @@ func (t *MountOptionsTuner) waitForWorkerReplacement(
 	confPath := path.Join(mountPath, ".jfsconfig")
 	var lastErr error
 	for {
-		if podLogs, err := getContainerLogsSince(ctx, t.Client, pod.Namespace, pod.Name, containerName, sighupAt); err == nil && podLogs != "" {
-			if err := checkMountRestartLogErrors(podLogs); err != nil {
-				return 0, err
-			}
+		if err := logWatcher.Err(); err != nil {
+			return 0, err
 		}
 
 		conf, err := readContainerJfsConfig(ctx, t.Client, pod, containerName, confPath)
@@ -641,6 +788,8 @@ func (t *MountOptionsTuner) waitForWorkerReplacement(
 		}
 
 		select {
+		case err := <-logWatcher.ErrCh():
+			return 0, err
 		case <-ctx.Done():
 			if lastErr != nil {
 				return 0, fmt.Errorf("timeout waiting for mount worker %d to restart: %v", oldWorkerPID, lastErr)

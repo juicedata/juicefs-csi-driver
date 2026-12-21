@@ -112,8 +112,24 @@ func parseJfsConfigMountArgv(metaArgs, mountPath string) ([]string, bool) {
 	return []string{binary, source, mountPath, "-o", rawOpts}, true
 }
 
+const (
+	defaultContainerExecTimeout = 10 * time.Second
+)
+
+func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= timeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
 func readContainerJfsConfig(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName, confPath string) (*util.JuiceConf, error) {
-	content, stderr, err := client.ExecuteInContainer(ctx, pod.Name, pod.Namespace, containerName, []string{"cat", confPath})
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	content, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName, []string{"cat", confPath})
 	if err != nil {
 		return nil, fmt.Errorf("read %s failed: %w (stderr: %s)", confPath, err, stderr)
 	}
@@ -125,7 +141,9 @@ func readContainerJfsConfig(ctx context.Context, client *k8s.K8sClient, pod *cor
 }
 
 func readContainerProcessVersion(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, pid int) string {
-	stdout, stderr, err := client.ExecuteInContainer(ctx, pod.Name, pod.Namespace, containerName,
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	stdout, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
 		[]string{fmt.Sprintf("/proc/%d/exe", pid), "-V"})
 	if err != nil {
 		log.Info("failed to get mount process version", "pod", pod.Name, "container", containerName, "pid", pid, "error", err, "stderr", stderr)
@@ -139,7 +157,9 @@ func readContainerProcessVersion(ctx context.Context, client *k8s.K8sClient, pod
 }
 
 func readContainerBinaryVersion(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, isCe bool) string {
-	stdout, stderr, err := client.ExecuteInContainer(ctx, pod.Name, pod.Namespace, containerName,
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	stdout, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
 		[]string{"sh", "-c", canaryVersionCommand(isCe)})
 	if err != nil {
 		log.Info("failed to get container binary version", "pod", pod.Name, "container", containerName, "error", err, "stderr", stderr)
@@ -164,7 +184,9 @@ func writeContainerRestartArgs(ctx context.Context, client *k8s.K8sClient, pod *
 	if err != nil {
 		return err
 	}
-	if err := client.ExecuteInContainerStream(ctx, pod.Name, pod.Namespace, containerName,
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	if err := client.ExecuteInContainerStream(execCtx, pod.Name, pod.Namespace, containerName,
 		[]string{"sh", "-c", restartArgsWriteCommand(supervisorPID)}, bytes.NewReader(payload), nil, nil); err != nil {
 		return fmt.Errorf("write restart mount args: %w", err)
 	}
@@ -172,12 +194,16 @@ func writeContainerRestartArgs(ctx context.Context, client *k8s.K8sClient, pod *
 }
 
 func removeContainerRestartArgs(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, supervisorPID int) {
-	_, _, _ = client.ExecuteInContainer(ctx, pod.Name, pod.Namespace, containerName,
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	_, _, _ = client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
 		[]string{"rm", "-f", sidecarRestartArgsPath(supervisorPID)})
 }
 
 func sendContainerSighup(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, pid int) error {
-	if _, stderr, err := client.ExecuteInContainer(ctx, pod.Name, pod.Namespace, containerName,
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	if _, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
 		[]string{"kill", "-s", "SIGHUP", fmt.Sprintf("%d", pid)}); err != nil {
 		return fmt.Errorf("send SIGHUP failed: %v, stderr: %s", err, stderr)
 	}
@@ -185,7 +211,9 @@ func sendContainerSighup(ctx context.Context, client *k8s.K8sClient, pod *corev1
 }
 
 func verifyContainerMountRootInode(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName, mountPath string) error {
-	inode, stderr, err := client.ExecuteInContainer(ctx, pod.Name, pod.Namespace, containerName,
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	inode, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
 		[]string{"timeout", "3", "stat", "-c", "%i", mountPath})
 	if err != nil || strings.TrimSpace(inode) != "1" {
 		return fmt.Errorf("mount path %s is not accessible as JuiceFS root: inode=%q, err=%v, stderr=%s",

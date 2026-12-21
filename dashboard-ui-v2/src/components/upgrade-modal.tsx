@@ -41,9 +41,14 @@ const UpgradeModal: React.FC<{
 }> = memo(({ namespace, name, recreate, children }) => {
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [isDiffOpen, setIsDiffOpen] = useState(false)
-  const { data: newImage } = useMountPodImage(isModalOpen, namespace, name)
+  const { data: newImage, isLoading: isLoadingImage } = useMountPodImage(
+    isModalOpen,
+    namespace,
+    name,
+  )
   const [data, setData] = useState<string>('')
   const [start, setStart] = useState(false)
+  const [hasStarted, setHasStarted] = useState(false)
   const [hasSucceeded, setHasSucceeded] = useState(false)
   const redirect = (path: string) => {
     window.location.href = path
@@ -86,24 +91,25 @@ const UpgradeModal: React.FC<{
   )
 
   useEffect(() => {
-    if (isModalOpen) {
-      if (recreate) {
-        setData(
-          `Smoothly upgrade Mount Pod to ${newImage}\n\n` + upgradeHelpMessage,
-        )
-      } else {
-        setData(
-          `Smoothly upgrade Mount Pod to ${newImage}\n\n` + binaryHelpMessage,
-        )
-      }
+    if (!isModalOpen || hasStarted) {
+      return
     }
-  }, [recreate, isModalOpen, newImage])
+    const helpMessage = recreate ? upgradeHelpMessage : binaryHelpMessage
+    if (isLoadingImage && !newImage) {
+      setData(`Loading target image...\n\n` + helpMessage)
+      return
+    }
+    setData(
+      `Smoothly upgrade Mount Pod to ${newImage || 'latest'}\n\n` + helpMessage,
+    )
+  }, [recreate, isModalOpen, newImage, isLoadingImage, hasStarted])
 
   const showModal = () => {
     setIsModalOpen(true)
     setIsDiffOpen(false)
     setStart(false)
     setHasSucceeded(false)
+    setHasStarted(false)
   }
   const handleOk = () => {
     setIsDiffOpen(false)
@@ -141,9 +147,11 @@ const UpgradeModal: React.FC<{
                   <Button
                     onClick={() => {
                       setIsDiffOpen(false)
+                      setHasStarted(true)
                       setStart(true)
                     }}
-                    disabled={start || hasSucceeded}
+                    disabled={start || hasSucceeded || (isLoadingImage && !newImage)}
+                    loading={isLoadingImage && !newImage}
                     type="primary"
                   >
                     <FormattedMessage id="start" />
