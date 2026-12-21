@@ -65,6 +65,14 @@ func newControllerService(k8sClient *k8sclient.K8sClient) (*controllerService, e
 	}, nil
 }
 
+func controllerQuotaEnabled() bool {
+	cfg := config.GlobalConfig
+	return (cfg.EnableSetQuota == nil || *cfg.EnableSetQuota) &&
+		(cfg.EnableControllerSetQuota == nil || *cfg.EnableControllerSetQuota) &&
+		util.SupportQuotaPathCreate(true, config.BuiltinCeVersion) &&
+		util.SupportQuotaPathCreate(false, config.BuiltinEeVersion)
+}
+
 func (d *controllerService) setQuotaInController(
 	ctx context.Context,
 	volumeId string,
@@ -77,28 +85,28 @@ func (d *controllerService) setQuotaInController(
 	log := klog.NewKlogr().WithName("setQuotaInController")
 	subdir := util.ParseSubdirFromMountOptions(mountOptions)
 	quotaPath := path.Join("/", subdir, subPath)
-	if capacityRange != nil && capacityRange.RequiredBytes > 0 {
-		capacity := capacityRange.RequiredBytes
+	capacity := capacityRange.GetRequiredBytes()
+	if capacity <= 0 {
+		return nil
+	}
+	settings, err := d.juicefs.Settings(ctx, volumeId, volumeId, secrets["name"], secrets, volCtx, mountOptions)
+	if err != nil {
+		log.Error(err, "failed to get settings for quota")
+		return status.Errorf(codes.Internal, "Could not get settings for quota: %v", err)
+	}
 
-		settings, err := d.juicefs.Settings(ctx, volumeId, volumeId, secrets["name"], secrets, volCtx, mountOptions)
-		if err != nil {
-			log.Error(err, "failed to get settings for quota")
-			return status.Errorf(codes.Internal, "Could not get settings for quota: %v", err)
+	if settings == nil || (volCtx == nil && settings.UsePod && (settings.PV == nil || settings.PV.Spec.CSI == nil)) {
+		return status.Error(codes.Internal, "cannot resolve settings for quota")
+	}
+	if pv := settings.PV; pv != nil && pv.Spec.CSI != nil {
+		if root := pv.Spec.CSI.VolumeAttributes[common.RestoredSubdirKey]; root != "" {
+			quotaPath = path.Join(root, subPath)
 		}
-
-		if settings == nil || (volCtx == nil && settings.UsePod && (settings.PV == nil || settings.PV.Spec.CSI == nil)) {
-			return status.Error(codes.Internal, "cannot resolve settings for quota")
-		}
-		if pv := settings.PV; pv != nil && pv.Spec.CSI != nil {
-			if root := pv.Spec.CSI.VolumeAttributes[common.RestoredSubdirKey]; root != "" {
-				quotaPath = path.Join(root, subPath)
-			}
-		}
-		log.V(1).Info("setting quota in controller", "volumeId", volumeId, "name", secrets["name"], "path", quotaPath, "capacity", capacity)
-		if err := d.juicefs.SetQuota(ctx, secrets, settings, quotaPath, capacity); err != nil {
-			log.Error(err, "failed to set quota in controller", "quotaPath", quotaPath, "capacity", capacity)
-			return status.Errorf(codes.Internal, "Could not set quota: %v", err)
-		}
+	}
+	log.V(1).Info("setting quota in controller", "volumeId", volumeId, "name", secrets["name"], "path", quotaPath, "capacity", capacity)
+	if err := d.juicefs.SetQuota(ctx, secrets, settings, quotaPath, capacity); err != nil {
+		log.Error(err, "failed to set quota in controller", "quotaPath", quotaPath, "capacity", capacity)
+		return status.Errorf(codes.Internal, "Could not set quota: %v", err)
 	}
 	return nil
 }
@@ -223,17 +231,13 @@ func (d *controllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 	volCtx["subPath"] = subPath
 	volCtx["capacity"] = strconv.FormatInt(requiredCap, 10)
 	// Only the publishing node or sidecar knows the effective subdir after restore.
-	if restoreCtx == nil && (config.GlobalConfig.EnableSetQuota == nil || *config.GlobalConfig.EnableSetQuota) {
-		if config.GlobalConfig.EnableControllerSetQuota == nil || *config.GlobalConfig.EnableControllerSetQuota {
-			if util.SupportQuotaPathCreate(true, config.BuiltinCeVersion) && util.SupportQuotaPathCreate(false, config.BuiltinEeVersion) {
-				volCtx[common.ControllerQuotaSetKey] = "true"
-				d.quotaPool.Run(context.Background(), func(ctx context.Context) {
-					if err := d.setQuotaInController(ctx, volumeId, req.GetCapacityRange(), options, subPath, secrets, volCtx); err != nil {
-						log.Error(err, "set quota in controller error")
-					}
-				})
+	if restoreCtx == nil && controllerQuotaEnabled() {
+		volCtx[common.ControllerQuotaSetKey] = "true"
+		d.quotaPool.Run(context.Background(), func(ctx context.Context) {
+			if err := d.setQuotaInController(ctx, volumeId, req.GetCapacityRange(), options, subPath, secrets, volCtx); err != nil {
+				log.Error(err, "set quota in controller error")
 			}
-		}
+		})
 	}
 
 	volume := csi.Volume{

@@ -446,25 +446,20 @@ func (r *JobBuilder) NewSnapshotSecret() corev1.Secret {
 	return NewJobBuilder(&setting, 0).NewSecret()
 }
 
-// NewJobForSnapshot creates a Job to create a snapshot using juicefs clone
-func (r *JobBuilder) NewJobForSnapshot(jobName, snapshotID, sourceVolumeID, sourcePath string) *batchv1.Job {
-	job := r.newJob(jobName)
-	// Override TTL and BackoffLimit for snapshot jobs
-	ttlSecond := int32(60)
-	backoffLimit := int32(2)
-	job.Spec.TTLSecondsAfterFinished = &ttlSecond
+func (r *JobBuilder) newSnapshotJob(name, snapshotID, app string, ttlSeconds, backoffLimit int32) *batchv1.Job {
+	job := r.newJob(name)
+	job.Spec.TTLSecondsAfterFinished = &ttlSeconds
 	job.Spec.BackoffLimit = &backoffLimit
 	job.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
+	job.Labels["app"] = app
+	job.Labels["snapshot"] = snapshotID
+	job.Spec.Template.Labels = map[string]string{"app": app, "job": name}
+	return job
+}
 
-	// Add snapshot-specific labels
-	job.ObjectMeta.Labels["app"] = "juicefs-snapshot"
-	job.ObjectMeta.Labels["snapshot"] = snapshotID
-	job.Spec.Template.ObjectMeta.Labels = map[string]string{
-		"app": "juicefs-snapshot",
-		"job": job.Name,
-	}
-
-	// Generate mount command and modify for snapshot operation
+// NewJobForSnapshot creates a Job to create a snapshot using juicefs clone
+func (r *JobBuilder) NewJobForSnapshot(jobName, snapshotID, sourceVolumeID, sourcePath string) *batchv1.Job {
+	job := r.newSnapshotJob(jobName, snapshotID, "juicefs-snapshot", 60, 2)
 	mountCmd, options := r.jobMountCommand(r.snapshotOptions(), 2)
 	initCmd := r.genInitCommand()
 
@@ -486,23 +481,7 @@ umount /mnt/jfs -l && rmdir /mnt/jfs || true
 
 // NewJobForRestore creates a Job to restore a snapshot using juicefs clone
 func (r *JobBuilder) NewJobForRestore(jobName, snapshotID, sourceVolumeID, targetVolumeID, targetPath string) *batchv1.Job {
-	job := r.newJob(jobName)
-	// Override TTL and BackoffLimit for restore jobs
-	ttlSecond := int32(300)
-	backoffLimit := int32(3)
-	job.Spec.TTLSecondsAfterFinished = &ttlSecond
-	job.Spec.BackoffLimit = &backoffLimit
-	job.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
-
-	// Add restore-specific labels
-	job.ObjectMeta.Labels["app"] = "juicefs-restore"
-	job.ObjectMeta.Labels["snapshot"] = snapshotID
-	job.Spec.Template.ObjectMeta.Labels = map[string]string{
-		"app": "juicefs-restore",
-		"job": jobName,
-	}
-
-	// Generate mount command and modify for restore operation
+	job := r.newSnapshotJob(jobName, snapshotID, "juicefs-restore", 300, 3)
 	mountCmd, options := r.jobMountCommand(r.snapshotOptions(), 3)
 	initCmd := r.genInitCommand()
 
@@ -541,21 +520,7 @@ umount /mnt/jfs -l && rmdir /mnt/jfs || true
 }
 
 func (r *JobBuilder) NewJobForDeleteSnapshot(jobName, snapshotID, sourceVolumeID string) *batchv1.Job {
-	job := r.newJob(jobName)
-	ttlSecond := int32(300)
-	backoffLimit := int32(3)
-	job.Spec.TTLSecondsAfterFinished = &ttlSecond
-	job.Spec.BackoffLimit = &backoffLimit
-	job.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
-
-	// Add delete-specific labels
-	job.ObjectMeta.Labels["app"] = "juicefs-delete-snapshot"
-	job.ObjectMeta.Labels["snapshot"] = snapshotID
-	job.Spec.Template.ObjectMeta.Labels = map[string]string{
-		"app": "juicefs-delete-snapshot",
-		"job": jobName,
-	}
-
+	job := r.newSnapshotJob(jobName, snapshotID, "juicefs-delete-snapshot", 300, 3)
 	return r.deletionJob(job, r.snapshotOptions(), "juicefs", path.Join(".snapshots", sourceVolumeID, snapshotID))
 }
 

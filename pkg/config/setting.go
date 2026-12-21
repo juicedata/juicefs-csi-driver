@@ -1549,63 +1549,33 @@ func GenHashOfSetting(_ klog.Logger, setting JfsSetting) string {
 	return setting.HashVal
 }
 
+func sortedCopyBy[T any](items []T, key func(*T) string) []T {
+	items = slices.Clone(items)
+	util.SortBy(items, func(i, j int) bool { return key(&items[i]) < key(&items[j]) })
+	return items
+}
+
 func (s *JfsSetting) SetMountPodHash() {
 	s.Options = slices.Clone(s.Options)
-	util.SortBy(s.Options, func(i, j int) bool {
-		return strings.Compare(s.Options[i], s.Options[j]) < 0
-	})
+	slices.Sort(s.Options)
 	s.HostPath = slices.Clone(s.HostPath)
-	util.SortBy(s.HostPath, func(i, j int) bool {
-		return strings.Compare(s.HostPath[i], s.HostPath[j]) < 0
-	})
+	slices.Sort(s.HostPath)
 	s.CacheDirs = slices.Clone(s.CacheDirs)
-	util.SortBy(s.CacheDirs, func(i, j int) bool {
-		return strings.Compare(s.CacheDirs[i], s.CacheDirs[j]) < 0
-	})
-	s.CachePVCs = slices.Clone(s.CachePVCs)
-	util.SortBy(s.CachePVCs, func(i, j int) bool {
-		return strings.Compare(s.CachePVCs[i].PVCName, s.CachePVCs[j].PVCName) < 0
-	})
+	slices.Sort(s.CacheDirs)
+	s.CachePVCs = sortedCopyBy(s.CachePVCs, func(v *CachePVC) string { return v.PVCName })
 
 	if s.Attr != nil {
 		attr := *s.Attr
+		attr.Env = sortedCopyBy(attr.Env, func(v *corev1.EnvVar) string { return v.Name })
+		attr.CacheDirs = sortedCopyBy(attr.CacheDirs, func(v *MountPatchCacheDir) string { return v.Name })
+		attr.VolumeDevices = sortedCopyBy(attr.VolumeDevices, func(v *corev1.VolumeDevice) string { return v.Name })
+		attr.Volumes = sortedCopyBy(attr.Volumes, func(v *corev1.Volume) string { return v.Name })
+		attr.VolumeMounts = sortedCopyBy(attr.VolumeMounts, func(v *corev1.VolumeMount) string { return v.Name })
+		attr.Tolerations = sortedCopyBy(attr.Tolerations, func(v *corev1.Toleration) string { return v.Key })
+		attr.ImagePullSecrets = sortedCopyBy(attr.ImagePullSecrets, func(v *corev1.LocalObjectReference) string { return v.Name })
+		attr.HostAliases = sortedCopyBy(attr.HostAliases, func(v *corev1.HostAlias) string { return v.IP })
+		attr.InitContainers = sortedCopyBy(attr.InitContainers, func(v *corev1.Container) string { return v.Name })
 		s.Attr = &attr
-		s.Attr.Env = slices.Clone(s.Attr.Env)
-		util.SortBy(s.Attr.Env, func(i, j int) bool {
-			return strings.Compare(s.Attr.Env[i].Name, s.Attr.Env[j].Name) < 0
-		})
-		s.Attr.CacheDirs = slices.Clone(s.Attr.CacheDirs)
-		util.SortBy(s.Attr.CacheDirs, func(i, j int) bool {
-			return strings.Compare(s.Attr.CacheDirs[i].Name, s.Attr.CacheDirs[j].Name) < 0
-		})
-		s.Attr.VolumeDevices = slices.Clone(s.Attr.VolumeDevices)
-		util.SortBy(s.Attr.VolumeDevices, func(i, j int) bool {
-			return strings.Compare(s.Attr.VolumeDevices[i].Name, s.Attr.VolumeDevices[j].Name) < 0
-		})
-		s.Attr.Volumes = slices.Clone(s.Attr.Volumes)
-		util.SortBy(s.Attr.Volumes, func(i, j int) bool {
-			return strings.Compare(s.Attr.Volumes[i].Name, s.Attr.Volumes[j].Name) < 0
-		})
-		s.Attr.VolumeMounts = slices.Clone(s.Attr.VolumeMounts)
-		util.SortBy(s.Attr.VolumeMounts, func(i, j int) bool {
-			return strings.Compare(s.Attr.VolumeMounts[i].Name, s.Attr.VolumeMounts[j].Name) < 0
-		})
-		s.Attr.Tolerations = slices.Clone(s.Attr.Tolerations)
-		util.SortBy(s.Attr.Tolerations, func(i, j int) bool {
-			return strings.Compare(s.Attr.Tolerations[i].Key, s.Attr.Tolerations[j].Key) < 0
-		})
-		s.Attr.ImagePullSecrets = slices.Clone(s.Attr.ImagePullSecrets)
-		util.SortBy(s.Attr.ImagePullSecrets, func(i, j int) bool {
-			return strings.Compare(s.Attr.ImagePullSecrets[i].Name, s.Attr.ImagePullSecrets[j].Name) < 0
-		})
-		s.Attr.HostAliases = slices.Clone(s.Attr.HostAliases)
-		util.SortBy(s.Attr.HostAliases, func(i, j int) bool {
-			return strings.Compare(s.Attr.HostAliases[i].IP, s.Attr.HostAliases[j].IP) < 0
-		})
-		s.Attr.InitContainers = slices.Clone(s.Attr.InitContainers)
-		util.SortBy(s.Attr.InitContainers, func(i, j int) bool {
-			return strings.Compare(s.Attr.InitContainers[i].Name, s.Attr.InitContainers[j].Name) < 0
-		})
 	}
 
 	setting := *s

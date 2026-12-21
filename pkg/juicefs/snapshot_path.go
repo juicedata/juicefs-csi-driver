@@ -207,6 +207,23 @@ func (j *juicefs) checkSnapshotFilesystem(ctx context.Context, source config.Jfs
 	return nil
 }
 
+// A mount reference can appear before NodePublishVolume has bound the target.
+func publishedClaim(pod *corev1.Pod, pvc *corev1.PersistentVolumeClaim, node string) bool {
+	if node == "" || pod.Spec.NodeName != node || pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
+		return false
+	}
+	for i := range pod.Spec.Volumes {
+		v := &pod.Spec.Volumes[i]
+		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == pvc.Name {
+			return true
+		}
+		if v.Ephemeral != nil && pvc.Name == pod.Name+"-"+v.Name && metav1.IsControlledBy(pvc, pod) {
+			return true
+		}
+	}
+	return false
+}
+
 func (j *juicefs) checkSnapshotConsumers(ctx context.Context, pvc *corev1.PersistentVolumeClaim, expected string, consumers map[string]string) error {
 	options := metav1.ListOptions{
 		Limit: 250,
@@ -222,17 +239,9 @@ func (j *juicefs) checkSnapshotConsumers(ctx context.Context, pvc *corev1.Persis
 		}
 		for i := range page.Items {
 			pod := &page.Items[i]
-			// Mount references are created before NodePublishVolume has bound the target.
 			uid := string(pod.UID)
-			if node, ok := consumers[uid]; ok && node != "" && node == pod.Spec.NodeName && pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
-				for _, v := range pod.Spec.Volumes {
-					direct := v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == pvc.Name
-					ephemeral := v.Ephemeral != nil && pvc.Name == pod.Name+"-"+v.Name && metav1.IsControlledBy(pvc, pod)
-					if direct || ephemeral {
-						delete(consumers, uid)
-						break
-					}
-				}
+			if publishedClaim(pod, pvc, consumers[uid]) {
+				delete(consumers, uid)
 			}
 			if err := checkSnapshotPod(pod, pvc.Name, expected); err != nil {
 				return err
