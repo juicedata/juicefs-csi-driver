@@ -580,4 +580,6 @@ export default {
   diffNoChanges: '未检测到可见的配置变化。',
   diffNoUpgradeNeeded: '当前配置与目标配置一致，无需升级。',
   diffNoVisibleChanges: '未检测到可见配置字段变化，可能是由于 CSI 版本升级或内部配置哈希变化触发了重建。',
+  dryRun: 'Dry Run',
+  upgradeDryRunHint: '预览本次升级前后的配置变更（不会实际执行升级）',
 }
