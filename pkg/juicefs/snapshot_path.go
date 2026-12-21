@@ -115,23 +115,12 @@ func (j *juicefs) publishedSnapshotPath(ctx context.Context, source config.JfsSe
 		if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
 			continue
 		}
+		found := false
 		for _, ref := range resource.GetAllRefKeys(*pod) {
 			if config.GetPVNameFromTarget(ref) != source.PV.Name {
 				continue
 			}
-			if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning || !resource.IsPodReady(pod) {
-				return "", fmt.Errorf("mount Pod %s is not ready for snapshot", pod.Name)
-			}
-			if uuid := pod.Annotations[common.JuiceFSUUID]; uuid == "" {
-				needSecret = true
-			} else if uuid != source.UUID {
-				return "", fmt.Errorf("mount Pod %s uses a different JuiceFS filesystem", pod.Name)
-			}
-			if !source.IsCe {
-				if err := j.checkMountConsole(ctx, pod, source.Envs["BASE_URL"]); err != nil {
-					return "", err
-				}
-			}
+			found = true
 			if source.PVC != nil {
 				prefix, _, _ := strings.Cut(ref, "/volumes/kubernetes.io~csi/")
 				uid := path.Base(prefix)
@@ -140,20 +129,36 @@ func (j *juicefs) publishedSnapshotPath(ctx context.Context, source config.JfsSe
 				}
 				consumers[uid] = pod.Spec.NodeName
 			}
-			root, err := publishedMountRoot(util.GetMountOptionsOfPod(pod))
-			if err != nil {
-				return "", fmt.Errorf("mount root for pod %s: %w", pod.Name, err)
-			}
-			if pod.Annotations[common.JuicefsMountShareMode] != "" {
-				root = path.Join(root, source.SubPath)
-			} else if pod.Labels[common.PodUniqueIdLabelKey] != source.VolumeId {
-				return "", fmt.Errorf("cannot determine sharing mode of Mount Pod %s", pod.Name)
-			}
-			if published != "" && published != root {
-				return "", fmt.Errorf("published directories disagree for PV %s", source.PV.Name)
-			}
-			published = root
 		}
+		if !found {
+			continue
+		}
+		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning || !resource.IsPodReady(pod) {
+			return "", fmt.Errorf("mount Pod %s is not ready for snapshot", pod.Name)
+		}
+		if uuid := pod.Annotations[common.JuiceFSUUID]; uuid == "" {
+			needSecret = true
+		} else if uuid != source.UUID {
+			return "", fmt.Errorf("mount Pod %s uses a different JuiceFS filesystem", pod.Name)
+		}
+		if !source.IsCe {
+			if err := j.checkMountConsole(ctx, pod, source.Envs["BASE_URL"]); err != nil {
+				return "", err
+			}
+		}
+		root, err := publishedMountRoot(util.GetMountOptionsOfPod(pod))
+		if err != nil {
+			return "", fmt.Errorf("mount root for pod %s: %w", pod.Name, err)
+		}
+		if pod.Annotations[common.JuicefsMountShareMode] != "" {
+			root = path.Join(root, source.SubPath)
+		} else if pod.Labels[common.PodUniqueIdLabelKey] != source.VolumeId {
+			return "", fmt.Errorf("cannot determine sharing mode of Mount Pod %s", pod.Name)
+		}
+		if published != "" && published != root {
+			return "", fmt.Errorf("published directories disagree for PV %s", source.PV.Name)
+		}
+		published = root
 	}
 	if published == "" || needSecret {
 		if err := j.checkSnapshotFilesystem(ctx, source, needSecret); err != nil {
@@ -164,8 +169,13 @@ func (j *juicefs) publishedSnapshotPath(ctx context.Context, source config.JfsSe
 }
 
 func publishedMountRoot(options []string) (string, error) {
-	if len(options) == 0 || strings.ContainsAny(strings.Join(options, ","), "'\"\\$`") {
+	if len(options) == 0 || strings.ContainsAny(strings.Join(options, ","), "\\$`") {
 		return "", fmt.Errorf("cannot determine mounted directory")
+	}
+	for _, opt := range options {
+		if v, ok := config.SubdirOption(opt); ok && slices.Contains(strings.Split(v, "/"), "..") {
+			return "", fmt.Errorf("invalid published subdir %q", v)
+		}
 	}
 	return builder.SnapshotMountRoot(options), nil
 }
@@ -304,39 +314,20 @@ func (j *juicefs) checkMountConsole(ctx context.Context, pod *corev1.Pod, expect
 	return nil
 }
 
-type restoreTarget struct {
-	root     string
-	absolute string
-}
-
-func (j *juicefs) resolveRestoreTarget(ctx context.Context, source *config.JfsSetting, volumeID, subPath string, volCtx map[string]string) (restoreTarget, error) {
+func (j *juicefs) resolveRestoreTarget(ctx context.Context, source *config.JfsSetting, volumeID, subPath string, volCtx map[string]string) (root, absolute string, err error) {
 	target := *source
 	target.VolumeId, target.UniqueId, target.SubPath = volumeID, volumeID, subPath
 	target.PV, target.PVC = nil, nil
 	if name, ns := volCtx[common.PVCNameKey], volCtx[common.PVCNamespaceKey]; name != "" && ns != "" {
 		claim, err := j.K8sClient.GetPersistentVolumeClaim(ctx, name, ns)
 		if err != nil {
-			return restoreTarget{}, errors.Wrap(err, "failed to get restore target PVC")
+			return "", "", errors.Wrap(err, "failed to get restore target PVC")
 		}
 		target.PVC = claim
 	}
 	if err := config.GlobalConfig.CheckSnapshotEndpoint(target, target.PVC == nil); err != nil {
-		return restoreTarget{}, err
+		return "", "", err
 	}
-	root, absolute, err := snapshotVolumePath(target, strings.Split(volCtx["mountOptions"], ","), target.PVC == nil)
-	if err != nil {
-		return restoreTarget{}, errors.Wrap(err, "failed to resolve snapshot restore target")
-	}
-	return restoreTarget{root: root, absolute: absolute}, nil
-}
-
-func (t restoreTarget) relativeTo(archiveRoot string) (string, error) {
-	dest, err := builder.RelativeSnapshotPath(archiveRoot, t.absolute)
-	if err != nil {
-		return "", errors.Wrap(err, "invalid restore target")
-	}
-	if slices.Contains(strings.Split(dest, "/"), ".snapshots") {
-		return "", errors.New("restore target is inside a snapshot archive directory")
-	}
-	return dest, nil
+	root, absolute, err = snapshotVolumePath(target, strings.Split(volCtx["mountOptions"], ","), target.PVC == nil)
+	return root, absolute, errors.Wrap(err, "failed to resolve snapshot restore target")
 }

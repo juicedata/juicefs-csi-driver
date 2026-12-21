@@ -17,6 +17,7 @@ limitations under the License.
 package juicefs
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -53,29 +54,39 @@ func operationID(fields ...string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(fields, "\x00"))))
 }
 
-func (j *juicefs) runSnapshotJob(ctx context.Context, job *batchv1.Job, identity string) error {
+func (j *juicefs) runSnapshotJob(ctx context.Context, job *batchv1.Job, identity string, legacy func(*batchv1.Job) bool) error {
 	const key = "juicefs.com/snapshot-operation"
 	job.Annotations = map[string]string{key: identity}
 	if _, err := j.K8sClient.CreateJob(ctx, job); err != nil && !k8serrors.IsAlreadyExists(err) {
 		return errors.Wrap(err, "failed to create snapshot job")
 	}
 	return j.waitForSnapshotJob(ctx, job.Namespace, job.Name, job.Labels["app"], func(_ context.Context, current *batchv1.Job) (bool, error) {
-		return current.Annotations[key] == identity, nil
+		if id, ok := current.Annotations[key]; ok {
+			return id == identity, nil
+		}
+		return legacy != nil && legacy(current), nil
 	})
 }
 
 func (j *juicefs) runRestoreJob(ctx context.Context, spec restoreJobSpec, setting *config.JfsSetting, secrets map[string]string) error {
 	jobName := builder.GenRestoreJobName(spec.snapshotID, spec.targetID)
-	jobBuilder := builder.NewRestoreJobBuilder(setting, spec.archiveRoot)
+	jobBuilder := builder.NewSnapshotJobBuilder(setting, spec.archiveRoot)
 	job := jobBuilder.NewJobForRestore(jobName, spec.snapshotID, spec.sourceID, spec.targetID, spec.destination)
 	job.Annotations = map[string]string{restoreIdentityKey: spec.identity}
 	matches := j.restoreMatcher(spec, jobBuilder, setting.UUID, secrets)
 
-	legacy, err := j.findLegacyRestoreJob(ctx, spec.snapshotID, job.Namespace, matches)
-	if err != nil {
+	legacy, err := j.K8sClient.GetJob(ctx, "juicefs-restore-"+spec.snapshotID, job.Namespace)
+	if err != nil && !k8serrors.IsNotFound(err) {
 		return err
 	}
-	if legacy != nil {
+	var reuse bool
+	if err == nil {
+		reuse, err = matches(ctx, legacy)
+		if err != nil {
+			return err
+		}
+	}
+	if reuse {
 		if legacy.Status.Succeeded > 0 {
 			return nil
 		}
@@ -125,22 +136,18 @@ func (j *juicefs) waitForSnapshotJob(ctx context.Context, namespace, jobName, op
 		}
 
 		if resource.IsJobFailed(jobStatus) {
-			switch operation {
-			case "restore":
-				return j.handleRestoreFailure(waitCtx, jobStatus)
-			case "juicefs-delete-snapshot":
-				j.cleanupFailedSnapshotJob(waitCtx, jobStatus)
-			}
-			return errors.Errorf("%s job failed", operation)
+			return j.handleSnapshotFailure(waitCtx, jobStatus, operation)
 		}
 
 		log.Info("job still running", "jobName", jobName)
 	}
 }
 
-func (j *juicefs) handleRestoreFailure(ctx context.Context, job *batchv1.Job) error {
+func (j *juicefs) handleSnapshotFailure(ctx context.Context, job *batchv1.Job, operation string) error {
+	if operation == "restore" || operation == "juicefs-delete-snapshot" {
+		defer j.cleanupFailedSnapshotJob(ctx, job)
+	}
 	jobName, namespace := job.Name, job.Namespace
-	log := util.GenLog(ctx, jfsLog, "restore")
 	var logs string
 	pods, _ := j.K8sClient.ListPod(ctx, namespace, &metav1.LabelSelector{
 		MatchLabels: map[string]string{"job": jobName},
@@ -149,22 +156,30 @@ func (j *juicefs) handleRestoreFailure(ctx context.Context, job *batchv1.Job) er
 		if len(pods[i].Spec.Containers) == 0 {
 			continue
 		}
-		if job.UID != "" && len(pods[i].OwnerReferences) > 0 && !metav1.IsControlledBy(&pods[i], job) {
+		if job.UID != "" && !metav1.IsControlledBy(&pods[i], job) {
 			continue
 		}
-		if podLogs, _ := j.K8sClient.GetPodLog(ctx, pods[i].Name, pods[i].Namespace, pods[i].Spec.Containers[0].Name); podLogs != "" {
-			logs = podLogs
-			break
+		container := pods[i].Spec.Containers[0].Name
+		for _, status := range pods[i].Status.ContainerStatuses {
+			if status.Name != container {
+				continue
+			}
+			terminated := cmp.Or(status.State.Terminated, status.LastTerminationState.Terminated)
+			if terminated != nil && strings.TrimSpace(terminated.Message) == builder.SnapshotRootMountError {
+				return errors.Errorf("%s job failed: %s", operation, builder.SnapshotRootMountError)
+			}
+		}
+		if operation == "restore" && logs == "" {
+			logs, _ = j.K8sClient.GetPodLog(ctx, pods[i].Name, namespace, container)
 		}
 	}
-	log.Error(nil, "restore job failed", "jobName", jobName, "logs", logs)
-
-	j.cleanupFailedSnapshotJob(ctx, job)
-
-	if logs != "" {
-		return errors.Errorf("restore job failed: %s", logs)
+	if operation == "restore" {
+		util.GenLog(ctx, jfsLog, operation).Error(nil, "restore job failed", "jobName", jobName, "logs", logs)
+		if logs != "" {
+			return errors.Errorf("restore job failed: %s", logs)
+		}
 	}
-	return errors.New("restore job failed")
+	return errors.Errorf("%s job failed", operation)
 }
 
 func (j *juicefs) cleanupFailedSnapshotJob(ctx context.Context, job *batchv1.Job) {
@@ -181,5 +196,33 @@ func (j *juicefs) cleanupFailedSnapshotJob(ctx context.Context, job *batchv1.Job
 		} else if !k8serrors.IsNotFound(delErr) {
 			log.Error(delErr, "could not clean up failed job", "jobName", jobName)
 		}
+	}
+}
+
+func (j *juicefs) restoreMatcher(spec restoreJobSpec, current *builder.JobBuilder, uuid string, secrets map[string]string) jobMatcher {
+	var legacyBuilder *builder.JobBuilder
+	return func(ctx context.Context, existing *batchv1.Job) (bool, error) {
+		if id, ok := existing.Annotations[restoreIdentityKey]; ok {
+			return id == spec.identity, nil
+		}
+		script := current.LegacyRestoreScript(existing, spec.snapshotID, spec.sourceID, spec.targetID, spec.destination)
+		if script == "" {
+			return false, nil
+		}
+		if current.MatchesLegacyMount(script) {
+			return true, nil
+		}
+		if legacyBuilder == nil {
+			// Older drivers rendered the restore Job using the target volume's settings.
+			setting, err := j.parseVolumeSettings(ctx, spec.targetID, spec.targetID, uuid, secrets, nil, nil)
+			if err != nil {
+				return false, errors.Wrap(err, "failed to get legacy restore settings")
+			}
+			if err := config.GenPodAttrWithCfg(setting, nil, true); err != nil {
+				return false, err
+			}
+			legacyBuilder = builder.NewSnapshotJobBuilder(setting, spec.archiveRoot)
+		}
+		return legacyBuilder.MatchesLegacyMount(script), nil
 	}
 }

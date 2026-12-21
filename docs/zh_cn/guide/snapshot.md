@@ -27,17 +27,21 @@ JuiceFS CSI Driver 支持 CSI 卷快照功能。你可以使用 `VolumeSnapshot`
 
 JuiceFS CSI Driver 使用 [`juicefs clone`](https://juicefs.com/docs/zh/cloud/reference/command_reference/#snapshot) 命令来实现快照功能。
 
-- **创建快照**：CSI Driver 会启动一个 Job，将源目录克隆到 PV 对应的文件系统的 `.snapshots/<sourceVolumeID>/<snapshotID>` 目录。如果源 PV 设置了 `subdir` 挂载选项，Job 会克隆该子目录下的卷目录。默认会在 `clone` 命令中带上 `-p`，保留文件的 UID、GID 和权限位。
+- **创建快照**：Job 挂载文件系统根目录，将源卷目录克隆到 `/.snapshots/<sourceVolumeID>/<snapshotID>`。源卷的 `subdir` 用于确定源目录。克隆命令使用 `-p` 保留文件的 UID、GID 和权限位。
 
   如果源卷没有正在运行的挂载 Pod，驱动会根据配置的挂载选项确定源目录。请将 `subdir` 作为 `mountOptions` 中的单独一项。共享挂载 Pod 也支持以逗号分隔的选项，例如 `debug,subdir=/team`。如果生效的选项指向不同的目录，驱动会在启动 Job 前返回错误。
 
-- **恢复快照**：CSI Driver 会启动一个 Job，将快照目录克隆到新 PV 挂载的目录。如果目标卷配置了 `subdir` 挂载选项，恢复目录位于该子目录下。如果通过 PVC 选择器设置目标子目录，外部 CSI provisioner 需要启用 `--extra-create-metadata`，将 PVC 名称和命名空间传给驱动。社区版要求快照和目标卷属于同一文件系统。请将目标卷的 `subdir` 单独列为一项挂载选项。共享挂载 Pod 使用按卷展开的 `subdir` 模板时，请先升级各节点上的 CSI 驱动，再恢复卷。如果多个 PV 已经共用同一个挂载 Pod，请先重新发布这些卷，再使用按卷展开的模板更新该 Pod。
-  
-  恢复目标必须在创建快照时 Job 的挂载根目录内。例如，全局补丁 `subdir=/groups/${VOLUME_ID}` 会将卷 A 的快照保存在 /groups/A 下。恢复到 /groups/B 的请求会在启动 Job 之前失败。请让 Job 使用共同的挂载根目录，并分别为 PV 配置子目录。驱动会在新 PV 中记录恢复时的子目录。如果后续修改 PVC 标签或挂载补丁导致目录变化，挂载将失败，直到配置再次匹配。扩容和删除使用记录的子目录。
+- **恢复快照**：CSI Driver 会启动一个 Job，将快照目录克隆到新 PV 挂载的目录。如果目标卷配置了 `subdir` 挂载选项，恢复目录位于该子目录下。如果通过 PVC 选择器设置目标子目录，外部 CSI provisioner 需要启用 `--extra-create-metadata`，将 PVC 名称和命名空间传给驱动。社区版要求快照和目标卷属于同一文件系统。请将目标卷的 `subdir` 单独列为一项挂载选项。请在 `mountPodPatch` 中设置 `subdir=/groups/${VOLUME_ID}` 等模板，目标 PV 的 `mountOptions` 需要填写实际路径。共享挂载 Pod 使用按卷展开的 `subdir` 模板时，请先升级各节点上的 CSI 驱动，再恢复卷。如果多个 PV 已经共用同一个挂载 Pod，请先重新发布这些卷，再使用按卷展开的模板更新该 Pod。
+
+  例如，全局补丁设置 `subdir=/groups/${VOLUME_ID}` 时，`/groups/A/data` 的快照存放在 `/.snapshots/A/<snapshotID>`，可以恢复到 `/groups/B/copy`。驱动会在新 PV 中记录恢复时的子目录。如果后续修改 PVC 标签或挂载补丁导致目录变化，挂载将失败，直到配置再次匹配。扩容和删除使用记录的子目录。
 
   如果挂载补丁要在所有节点设置相同的 `subdir`，请省略 `nodeSelector`。如果注入 sidecar 时没有可用于匹配的节点标签，驱动会跳过显式配置了 `nodeSelector: {}` 的补丁。
 
-- **删除快照**：CSI Driver 会启动一个 Job，删除 `.snapshots/<sourceVolumeID>/<snapshotID>` 目录。
+- **删除快照**：Job 删除该快照对应的归档目录。
+
+快照 Job 使用的凭证必须允许挂载文件系统根目录并访问卷和快照目录。`mountPodPatch` 中的 `subdir` 仍然适用于应用挂载，但不会限制快照 Job。如果根目录挂载失败，Job 会报错，不会改用其他目录重试。重试时会复用快照的 Secret，因此仅修改快照类引用的 Secret 不会更新已有快照的凭证。
+
+对于 Secret 中保存了 `subdir` 的旧快照，驱动在恢复和删除时仍挂载原来的子目录。恢复目标必须位于该子目录内。已有快照不会被移动。
 
 ## 使用方法
 
@@ -98,5 +102,4 @@ spec:
 ## 注意事项
 
 - 快照操作是异步的，由 Kubernetes Job 执行。
-- 快照数据存储在 JuiceFS 文件系统的 `.snapshots` 目录下。
 - 请确保 JuiceFS 文件系统有足够的空间来存储快照数据。

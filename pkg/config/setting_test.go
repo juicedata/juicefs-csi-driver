@@ -2320,17 +2320,13 @@ func TestMountPodHashKeepsCallerOrder(t *testing.T) {
 }
 
 func TestSharedMountHashForVolumeSubdir(t *testing.T) {
-	for _, opt := range []string{"subdir=/groups/${VOLUME_ID}", "subdir=/groups/${SUB_PATH}", "subdir=/groups/shared"} {
-		a := JfsSetting{MountShareMode: "fsShareMount", UniqueId: "fs", VolumeId: "pv-a", SubPath: "vol-a", Options: []string{opt}}
-		b := a
-		b.VolumeId, b.SubPath = "pv-b", "vol-b"
-		first, second := GenHashOfSetting(klog.NewKlogr(), a), GenHashOfSetting(klog.NewKlogr(), b)
-		if opt == "subdir=/groups/shared" {
-			assert.Equal(t, first, second)
-		} else {
-			assert.NotEqual(t, first, second)
-		}
+	hash := func(option, id, subPath string) string {
+		return GenHashOfSetting(klog.NewKlogr(), JfsSetting{MountShareMode: "fsShareMount", UniqueId: "fs", VolumeId: id, SubPath: subPath, Options: []string{"subdir=/groups/" + option}})
 	}
+	const byID, byPath = "${VOLUME_ID}", "${SUB_PATH}"
+	assert.NotEqual(t, hash(byID, "pv-a", "vol"), hash(byID, "pv-b", "vol"))
+	assert.NotEqual(t, hash(byPath, "pv", "vol-a"), hash(byPath, "pv", "vol-b"))
+	assert.Equal(t, hash("shared", "pv-a", "vol-a"), hash("shared", "pv-b", "vol-b"))
 }
 
 func TestSharedPodRenewVolumeAttributeSubdir(t *testing.T) {
@@ -2372,20 +2368,14 @@ func TestMergeMountOptionsIsolation(t *testing.T) {
 }
 
 func TestRestoredVolumeQuotaPath(t *testing.T) {
-	for _, tc := range []struct {
-		opts []string
-		want string
-	}{
-		{nil, "data"},
-		{[]string{"subdir=/team data", "debug"}, "/team data/data"},
-		{[]string{"debug,subdir=/team"}, "/team/data"},
-		{[]string{"subdir=/first", "subdir=/team/${VOLUME_ID}"}, "/team/pv/data"},
-	} {
-		setting := JfsSetting{VolumeId: "pv", Options: tc.opts, SubPath: "data"}
-		if got := setting.QuotaPath(); got != tc.want {
-			t.Errorf("QuotaPath() = %q, want %q", got, tc.want)
-		}
+	quota := func(opts ...string) string {
+		setting := JfsSetting{VolumeId: "pv", Options: opts, SubPath: "data"}
+		return setting.QuotaPath()
 	}
+	assert.Equal(t, "data", quota())
+	assert.Equal(t, "/team data/data", quota("subdir=/team data", "debug"))
+	assert.Equal(t, "/team/data", quota("debug,subdir=/team"))
+	assert.Equal(t, "/team/pv/data", quota("subdir=/first", "subdir=/team/${VOLUME_ID}"))
 }
 
 func TestCheckRestoredSubdir(t *testing.T) {

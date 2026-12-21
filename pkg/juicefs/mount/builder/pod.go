@@ -121,7 +121,8 @@ func BuildMountPodUpgrade(pod *corev1.Pod, setting *config.JfsSetting, podName s
 	setting.SecretName = config.MountPodSecretName(pod)
 	secret := podBuilder.NewSecret()
 	var newPod *corev1.Pod
-	if setting.JuiceFSSecret != nil {
+	restored := setting.PV != nil && setting.PV.Spec.CSI != nil && setting.PV.Spec.CSI.VolumeAttributes[common.RestoredSubdirKey] != ""
+	if setting.JuiceFSSecret != nil || (restored && setting.CustomerSecret != nil && setting.PVC != nil) {
 		var err error
 		newPod, err = podBuilder.NewMountPod(podName)
 		if err != nil {
@@ -152,7 +153,9 @@ func BuildMountPodUpgrade(pod *corev1.Pod, setting *config.JfsSetting, podName s
 		container.Lifecycle = attr.Lifecycle
 		container.Resources = attr.Resources
 		resource.MergeEnvs(newPod, attr.Env)
-		resource.MergeMountOptions(newPod, setting)
+		if !restored {
+			resource.MergeMountOptions(newPod, setting)
+		}
 		resource.MergeVolumes(newPod, setting)
 	}
 	for key, value := range pod.Annotations {

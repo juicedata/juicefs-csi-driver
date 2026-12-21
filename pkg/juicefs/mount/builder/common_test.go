@@ -20,6 +20,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"os"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -217,19 +218,17 @@ func TestMountOptionArgument(t *testing.T) {
 
 func TestDeleteVolumeArguments(t *testing.T) {
 	for _, ce := range []bool{false, true} {
-		setting := &config.JfsSetting{IsCe: ce, VolumeId: "v", UniqueId: "v", Name: "fs", Source: "fs", Attr: &config.PodAttr{}, Options: []string{"subdir=/team data"}, SubPath: "my volume"}
+		setting := &config.JfsSetting{IsCe: ce, VolumeId: "v", UniqueId: "v", Name: "fs", Source: "fs", Attr: &config.PodAttr{}, Options: []string{"subdir=/team $one"}, SubPath: "my volume"}
 		job := NewJobBuilder(setting, 0).NewJobForDeleteVolume()
 		cmd := job.Spec.Template.Spec.Containers[0].Command
 		require.Len(t, cmd, 7)
 		require.Contains(t, cmd[2], `-o "$2"`)
 		require.Contains(t, cmd[2], `rmr "$1"`)
-		out, err := exec.Command("sh", append([]string{"-c", `printf '%s\n' "$1" "$2"`}, cmd[3:]...)...).Output()
-		require.NoError(t, err)
-		want := "/mnt/jfs/my volume\nsubdir=/team data"
+		opts, cli := "subdir=/team $$one", config.CeCliPath
 		if !ce {
-			want += ",background"
+			opts, cli = opts+",background", config.CliPath
 		}
-		require.Equal(t, want+"\n", string(out))
+		require.Equal(t, []string{"delete", "/mnt/jfs/my volume", opts, cli}, cmd[3:])
 	}
 }
 
@@ -258,16 +257,27 @@ func TestMountPostStartArguments(t *testing.T) {
 }
 
 func TestJobMountCommandOptions(t *testing.T) {
-	r := NewJobBuilder(&config.JfsSetting{IsCe: true}, 0)
-	cmd, options := r.jobMountCommand([]string{"ro", "idmapped"}, 2)
-	require.NotContains(t, cmd, " -o ")
-	require.Empty(t, options)
 	for _, tc := range []struct {
-		pos int
-		arg string
-	}{{2, "$2"}, {3, "$3"}} {
-		cmd, options = r.jobMountCommand([]string{"subdir=/team $one"}, tc.pos)
-		require.Contains(t, cmd, " -o \""+tc.arg+"\"")
-		require.Equal(t, "subdir=/team $$one", options)
+		ce   bool
+		want string
+	}{
+		{true, ""},
+		{false, "rsa-key=/root/.rsa/rsa-key.pem,background"},
+	} {
+		setting := &config.JfsSetting{IsCe: tc.ce, EncryptRsaKey: "key", Options: []string{"ro,subdir=/a", "subdir=/", "idmapped"}}
+		b := NewSnapshotJobBuilder(setting, "/")
+		cmd, opts := b.jobMountCommand(b.snapshotOptions(), 2)
+		require.Equal(t, tc.want, opts)
+		require.Equal(t, tc.want != "", strings.Contains(cmd, " -o "))
+		_, args, ok := strings.Cut(cmd, " ")
+		require.True(t, ok)
+		termination := t.TempDir() + "/termination"
+		args = strings.ReplaceAll(args, corev1.TerminationMessagePathDefault, termination)
+		out, err := exec.CommandContext(t.Context(), "sh", "-c", "false "+args+"\necho continued").CombinedOutput()
+		require.Error(t, err)
+		require.Equal(t, "Failed to mount the JuiceFS filesystem root\n", string(out))
+		message, err := os.ReadFile(termination)
+		require.NoError(t, err)
+		require.Equal(t, out, message)
 	}
 }

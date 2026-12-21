@@ -886,7 +886,7 @@ func getMountOptions(cmd []string) []string {
 		return nil
 	}
 	// not valid cmd
-	if mountCmds[len(mountCmds)-2] != "-o" {
+	if mountCmds[len(mountCmds)-2] != "-o" || strings.ContainsAny(mountCmds[len(mountCmds)-1], "'\"") {
 		return nil
 	}
 	return strings.Split(mountCmds[len(mountCmds)-1], ",")

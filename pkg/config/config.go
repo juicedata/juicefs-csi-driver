@@ -327,6 +327,11 @@ func (s *JfsSetting) uniqueSubdir(options []string, templatedPrefixLen int) (str
 					return "", fmt.Errorf("snapshot subdir depends on the published MOUNT_POINT")
 				}
 				value = ReplaceMountPodTemplate(value, *s)
+			} else if s.PV == nil && ReplaceMountPodTemplate(value, *s) != value {
+				return "", fmt.Errorf("specify subdir templates in mountPodPatch instead of volume mountOptions")
+			}
+			if slices.Contains(strings.Split(value, "/"), "..") {
+				return "", fmt.Errorf("invalid subdir %q", value)
 			}
 			dir := path.Join("/", value)
 			if root != "" && root != dir {

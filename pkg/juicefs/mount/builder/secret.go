@@ -79,14 +79,10 @@ func UsesSidecarScript(container *corev1.Container, volumes []corev1.Volume, cla
 		if v.Secret == nil || v.Secret.SecretName != SidecarSecretName(claim) {
 			continue
 		}
+		projected := slices.ContainsFunc(v.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == checkMountScriptName })
 		for _, mount := range container.VolumeMounts {
-			if mount.Name != v.Name {
-				continue
-			}
-			if len(v.Secret.Items) == 0 && mount.SubPath == checkMountScriptName {
-				return true
-			}
-			if slices.ContainsFunc(v.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == checkMountScriptName }) {
+			legacy := len(v.Secret.Items) == 0 && mount.SubPath == checkMountScriptName
+			if mount.Name == v.Name && (projected || legacy) {
 				return true
 			}
 		}
