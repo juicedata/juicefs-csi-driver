@@ -587,4 +587,6 @@ export default {
   diffNoChanges: 'No visible configuration differences found.',
   diffNoUpgradeNeeded: 'The current configuration matches the target. No upgrade is needed.',
   diffNoVisibleChanges: 'No visible configuration differences found. This upgrade may be triggered by a CSI driver version update or internal hash change.',
+  dryRun: 'Dry Run',
+  upgradeDryRunHint: 'Preview the expected configuration diff without performing the upgrade',
 }

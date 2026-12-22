@@ -16,12 +16,14 @@
 
 import { memo, ReactNode, useEffect, useState } from 'react'
 import Editor from '@monaco-editor/react'
-import { Button, Modal, Space } from 'antd'
+import { Button, Modal, Space, Tooltip } from 'antd'
 import { FormattedMessage } from 'react-intl'
 
+import PodDiffModal from '@/components/pod-diff-modal.tsx'
 import { useMountPodImage, useWebsocket } from '@/hooks/use-api'
+import { DiffIcon } from '@/icons'
 
-const upgradeHelpMessage = `Click Start to upgrade Mount Pod
+const upgradeHelpMessage = `Click Dry Run to preview the expected upgrade diff, or click Start to upgrade Mount Pod
 
 ---
 `
@@ -38,9 +40,11 @@ const UpgradeModal: React.FC<{
   children: ({ onClick }: { onClick: () => void }) => ReactNode
 }> = memo(({ namespace, name, recreate, children }) => {
   const [isModalOpen, setIsModalOpen] = useState(false)
+  const [isDiffOpen, setIsDiffOpen] = useState(false)
   const { data: newImage } = useMountPodImage(true, namespace, name)
   const [data, setData] = useState<string>('')
   const [start, setStart] = useState(false)
+  const [hasSucceeded, setHasSucceeded] = useState(false)
   const redirect = (path: string) => {
     window.location.href = path
   }
@@ -57,6 +61,7 @@ const UpgradeModal: React.FC<{
       onMessage: async (msg) => {
         setData((prev) => prev + msg.data)
         if (msg.data.includes('POD-SUCCESS')) {
+          setHasSucceeded(true)
           const regex =
             /Upgrade mount pod and recreate one: ([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*) !/
           const match = msg.data.match(regex)
@@ -96,12 +101,16 @@ const UpgradeModal: React.FC<{
 
   const showModal = () => {
     setIsModalOpen(true)
+    setIsDiffOpen(false)
     setStart(false)
+    setHasSucceeded(false)
   }
   const handleOk = () => {
+    setIsDiffOpen(false)
     setIsModalOpen(false)
   }
   const handleCancel = () => {
+    setIsDiffOpen(false)
     setIsModalOpen(false)
   }
 
@@ -109,40 +118,63 @@ const UpgradeModal: React.FC<{
     <>
       {children({ onClick: showModal })}
       {isModalOpen ? (
-        <Modal
-          title={`Upgrade: ${namespace}/${name}`}
-          open={isModalOpen}
-          footer={() => (
-            <div style={{ textAlign: 'start' }}>
-              <Space>
-                <Space style={{ textAlign: 'end' }}>
+        <>
+          <Modal
+            title={`Upgrade: ${namespace}/${name}`}
+            open={isModalOpen}
+            footer={() => (
+              <div style={{ textAlign: 'start' }}>
+                <Space>
+                  {recreate ? (
+                    <Tooltip
+                      title={<FormattedMessage id="upgradeDryRunHint" />}
+                    >
+                      <Button
+                        onClick={() => setIsDiffOpen(true)}
+                        disabled={start || hasSucceeded || !namespace || !name}
+                        icon={<DiffIcon />}
+                      >
+                        <FormattedMessage id="dryRun" />
+                      </Button>
+                    </Tooltip>
+                  ) : null}
                   <Button
                     onClick={() => {
+                      setIsDiffOpen(false)
                       setStart(true)
                     }}
-                    disabled={start}
+                    disabled={start || hasSucceeded}
                     type="primary"
                   >
                     <FormattedMessage id="start" />
                   </Button>
                 </Space>
-              </Space>
-            </div>
-          )}
-          onOk={handleOk}
-          onCancel={handleCancel}
-        >
-          <Editor
-            language="shell"
-            options={{
-              wordWrap: 'on',
-              readOnly: true,
-              theme: 'vs-light', // TODO dark mode
-              scrollBeyondLastLine: false,
-            }}
-            value={data}
-          />
-        </Modal>
+              </div>
+            )}
+            onOk={handleOk}
+            onCancel={handleCancel}
+          >
+            <Editor
+              language="shell"
+              options={{
+                wordWrap: 'on',
+                readOnly: true,
+                theme: 'vs-light', // TODO dark mode
+                scrollBeyondLastLine: false,
+              }}
+              value={data}
+            />
+          </Modal>
+          {recreate ? (
+            <PodDiffModal
+              open={isDiffOpen}
+              onClose={() => setIsDiffOpen(false)}
+              title={`${namespace}/${name}`}
+              podNamespace={namespace}
+              podName={name}
+            />
+          ) : null}
+        </>
       ) : null}
     </>
   )
