@@ -262,7 +262,7 @@ func (fs *Fds) CloseFd(pod *corev1.Pod) {
 	fs.globalMu.Unlock()
 }
 
-// CloseAll closes held FUSE fds and stops listeners on shutdown while keeping pod dirs for running mount pods.
+// CloseAll closes tracked FUSE fds on shutdown without unlinking sockets a replacement node may have rebound.
 func (fs *Fds) CloseAll() {
 	if fs == nil || config.DisableGraceUpgrade {
 		return
@@ -282,7 +282,6 @@ func (fs *Fds) CloseAll() {
 			err := syscall.Close(f.fuseFd)
 			fdLog.Info("close FUSE fd on shutdown", "upgradeUUID", upgradeUUID, "fd", f.fuseFd, "err", err)
 		}
-		close(f.done)
 	}
 }
 
