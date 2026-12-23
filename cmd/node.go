@@ -241,7 +241,9 @@ func nodeRun(ctx context.Context) {
 		drv.Stop()
 	}()
 
-	if err := drv.Run(); err != nil {
+	err = drv.Run()
+	passfd.GlobalFds.CloseAll()
+	if err != nil {
 		log.Error(err, "fail to run driver")
 		os.Exit(1)
 	}
