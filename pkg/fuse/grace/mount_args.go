@@ -69,12 +69,8 @@ var immutableMountOptionKeys = map[string]struct{}{
 	"prefix-internal": {},
 	"no-internal":     {},
 	// Credentials & console auth
-	"token":         {},
-	"access-key":    {},
-	"secret-key":    {},
-	"session-token": {},
-	"passphrase":    {},
-	"console-url":   {},
+	"token":       {},
+	"console-url": {},
 	// CacheGroup worker topology & migration lifecycle options
 	"cache-group":   {},
 	"group-ip":      {},
@@ -364,7 +360,7 @@ func ValidateAndBuildMountOptions(currentOpts, requestedOpts []string) ([]string
 		if !exists {
 			switch k {
 			case "foreground", "f", "no-update", "subdir", "cache-dir", "rsa-key", "conf-dir", "prefix-internal",
-				"token", "access-key", "secret-key", "session-token", "passphrase", "console-url",
+				"token", "console-url",
 				"cache-group", "group-ip", "group-port", "blockdev-port", "commission", "decommission", "group-backup":
 				missingBaselineLocked = append(missingBaselineLocked, baseVals...)
 			default:
