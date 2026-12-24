@@ -47,6 +47,7 @@ type Fds struct {
 	globalMu sync.Mutex
 	basePath string
 	fds      map[string]*fd
+	closed   bool
 }
 
 var GlobalFds *Fds
@@ -172,6 +173,10 @@ func GetFdAddress(ctx context.Context, upgradeUUID string) (string, error) {
 
 func (fs *Fds) getFdAddress(ctx context.Context, upgradeUUID string) (string, error) {
 	fs.globalMu.Lock()
+	if fs.closed {
+		fs.globalMu.Unlock()
+		return "", fmt.Errorf("passfd is closed")
+	}
 	f, ok := fs.fds[upgradeUUID]
 	fs.globalMu.Unlock()
 	if ok {
@@ -184,6 +189,14 @@ func (fs *Fds) getFdAddress(ctx context.Context, upgradeUUID string) (string, er
 		return "", err
 	}
 	fs.globalMu.Lock()
+	if fs.closed {
+		fs.globalMu.Unlock()
+		return "", fmt.Errorf("passfd is closed")
+	}
+	if f, ok := fs.fds[upgradeUUID]; ok {
+		fs.globalMu.Unlock()
+		return f.serverAddressInPod, nil
+	}
 	fs.fds[upgradeUUID] = &fd{
 		done:               make(chan struct{}),
 		fuseFd:             0,
@@ -249,6 +262,29 @@ func (fs *Fds) CloseFd(pod *corev1.Pod) {
 	fs.globalMu.Unlock()
 }
 
+// CloseAll closes tracked FUSE fds on shutdown without unlinking sockets a replacement node may have rebound.
+func (fs *Fds) CloseAll() {
+	if fs == nil || config.DisableGraceUpgrade {
+		return
+	}
+	fs.globalMu.Lock()
+	if fs.closed {
+		fs.globalMu.Unlock()
+		return
+	}
+	fs.closed = true
+	fds := fs.fds
+	fs.fds = make(map[string]*fd)
+	fs.globalMu.Unlock()
+
+	for upgradeUUID, f := range fds {
+		if f.fuseFd > 0 {
+			err := syscall.Close(f.fuseFd)
+			fdLog.Info("close FUSE fd on shutdown", "upgradeUUID", upgradeUUID, "fd", f.fuseFd, "err", err)
+		}
+	}
+}
+
 func (fs *Fds) parseFuse(ctx context.Context, upgradeUUID, fusePath string) {
 	var (
 		fuseFd      int
@@ -277,6 +313,12 @@ func (fs *Fds) parseFuse(ctx context.Context, upgradeUUID, fusePath string) {
 	f.fuseFd, f.fuseSetting = fuseFd, fuseSetting
 
 	fs.globalMu.Lock()
+	if fs.closed {
+		fs.globalMu.Unlock()
+		_ = syscall.Close(fuseFd)
+		fdLog.V(1).Info("drop FUSE fd during shutdown", "upgradeUUID", upgradeUUID, "fd", fuseFd)
+		return
+	}
 	fs.fds[upgradeUUID] = f
 	fs.globalMu.Unlock()
 
