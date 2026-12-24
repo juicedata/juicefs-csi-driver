@@ -19,6 +19,7 @@ import DebugModal from '@/components/debug-modal'
 import EventTable from '@/components/event-table'
 import Layout from '@/components/layout'
 import PodBasic from '@/components/pod-basic'
+import PodMountOptionsCard from '@/components/pod-mount-options-card'
 import PodsTable from '@/components/pods-table'
 import PVBasic from '@/components/pv-basic'
 import PVCBasic from '@/components/pvc-basic'
@@ -31,6 +32,7 @@ export {
   EventTable,
   Layout,
   PodBasic,
+  PodMountOptionsCard,
   PodsTable,
   PVBasic,
   PVCBasic,

@@ -70,43 +70,183 @@ func restartArgsWriteCommand(supervisorPID int) string {
 	return fmt.Sprintf("set -e; umask 077; tmp=%s.tmp.$$; trap 'rm -f \"$tmp\"' EXIT; cat >\"$tmp\"; chmod 600 \"$tmp\"; mv -f \"$tmp\" %s; trap - EXIT", final, final)
 }
 
-// parseProcCmdline parses the content of /proc/<pid>/cmdline. Once the jfs
-// supervisor applies restart args it rewrites its own cmdline via setproctitle
-// into a single space-joined title padded with NUL bytes, truncated to the
-// original argv area when the new args are longer. Such a title is split back
-// into words and reported as rewritten.
-func parseProcCmdline(raw string) (argv []string, rewritten bool) {
-	parts := strings.Split(raw, "\x00")
-	for len(parts) > 0 && parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
-	}
-	if len(parts) == 1 && strings.Contains(parts[0], " ") {
-		return strings.Fields(parts[0]), true
-	}
-	return parts, false
-}
-
-func validateRestartedCommand(oldPID, newPID int, actual, expected []string, actualRewritten bool) error {
+func validateRestartedCommand(oldPID, newPID int, actual, expected []string) error {
 	if newPID <= 0 || newPID == oldPID {
 		return fmt.Errorf("mount worker PID did not change: %d", newPID)
 	}
 	if len(actual) < 2 || len(expected) < 2 {
 		return fmt.Errorf("mount command is empty")
 	}
-	if len(actual) > len(expected) || (!actualRewritten && len(actual) != len(expected)) {
+	if len(actual) != len(expected) {
 		return fmt.Errorf("mount argv length mismatch: got %d (actual %q), want %d (expected %q)", len(actual), actual, len(expected), expected)
 	}
 	for i := 1; i < len(actual); i++ {
-		if actual[i] == expected[i] {
-			continue
+		if actual[i] != expected[i] {
+			return fmt.Errorf("mount argv mismatch at %d: got %q, want %q", i, actual[i], expected[i])
 		}
-		// A rewritten proc title cannot grow beyond the original argv area,
-		// so its last visible word may be a prefix of the expected argument
-		// and trailing arguments may be missing entirely.
-		if actualRewritten && i == len(actual)-1 && strings.HasPrefix(expected[i], actual[i]) {
-			continue
+	}
+	return nil
+}
+
+// parseJfsConfigMountArgv reconstructs the untruncated 5-element mount argv
+// [<binary>, <source>, <mountPath>, "-o", <options>] from Meta.Args inside
+// <mountPath>/.jfsconfig. Unlike /proc/<pid>/cmdline (truncated at 255 bytes
+// by gspt.SetProcTitle), Meta.Args comes directly from Go's os.Args.
+func parseJfsConfigMountArgv(metaArgs, mountPath string) ([]string, bool) {
+	line := strings.TrimSpace(metaArgs)
+	if line == "" || mountPath == "" {
+		return nil, false
+	}
+	marker := " " + mountPath + " -o "
+	idx := strings.Index(line, marker)
+	if idx <= 0 {
+		return nil, false
+	}
+	head := strings.TrimSpace(line[:idx])
+	binary, source, ok := strings.Cut(head, " ")
+	source = strings.TrimSpace(source)
+	if !ok || binary == "" || source == "" {
+		return nil, false
+	}
+	rawOpts := line[idx+len(marker):]
+	return []string{binary, source, mountPath, "-o", rawOpts}, true
+}
+
+const (
+	defaultContainerExecTimeout = 10 * time.Second
+)
+
+func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= timeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func readContainerJfsConfig(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName, confPath string) (*util.JuiceConf, error) {
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	content, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName, []string{"cat", confPath})
+	if err != nil {
+		return nil, fmt.Errorf("read %s failed: %w (stderr: %s)", confPath, err, stderr)
+	}
+	jfsConf, err := util.ParseConfig([]byte(content))
+	if err != nil {
+		return nil, fmt.Errorf("parse %s failed: %w", confPath, err)
+	}
+	return jfsConf, nil
+}
+
+func readContainerProcessVersion(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, pid int) string {
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	stdout, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
+		[]string{fmt.Sprintf("/proc/%d/exe", pid), "-V"})
+	if err != nil {
+		log.Info("failed to get mount process version", "pod", pod.Name, "container", containerName, "pid", pid, "error", err, "stderr", stderr)
+		return ""
+	}
+	version := parseJuiceFSVersion(stdout)
+	if version == "" {
+		log.Info("failed to parse mount process version", "pod", pod.Name, "container", containerName, "pid", pid, "output", stdout)
+	}
+	return version
+}
+
+func readContainerBinaryVersion(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, isCe bool) string {
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	stdout, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
+		[]string{"sh", "-c", canaryVersionCommand(isCe)})
+	if err != nil {
+		log.Info("failed to get container binary version", "pod", pod.Name, "container", containerName, "error", err, "stderr", stderr)
+		return ""
+	}
+	return parseJuiceFSVersion(stdout)
+}
+
+func readActiveMountArgv(jfsConf *util.JuiceConf, mountPath string) ([]string, error) {
+	if jfsConf == nil {
+		return nil, fmt.Errorf("jfs config is nil")
+	}
+	argv, ok := parseJfsConfigMountArgv(jfsConf.Meta.Args, mountPath)
+	if !ok {
+		return nil, fmt.Errorf("unable to parse mount argv from .jfsconfig Meta.Args %q", jfsConf.Meta.Args)
+	}
+	return argv, nil
+}
+
+func writeContainerRestartArgs(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, supervisorPID int, args []string) error {
+	payload, err := marshalSidecarRestartArgs(args)
+	if err != nil {
+		return err
+	}
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	if err := client.ExecuteInContainerStream(execCtx, pod.Name, pod.Namespace, containerName,
+		[]string{"sh", "-c", restartArgsWriteCommand(supervisorPID)}, bytes.NewReader(payload), nil, nil); err != nil {
+		return fmt.Errorf("write restart mount args: %w", err)
+	}
+	return nil
+}
+
+func removeContainerRestartArgs(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, supervisorPID int) {
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	_, _, _ = client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
+		[]string{"rm", "-f", sidecarRestartArgsPath(supervisorPID)})
+}
+
+func sendContainerSighup(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName string, pid int) error {
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	if _, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
+		[]string{"kill", "-s", "SIGHUP", fmt.Sprintf("%d", pid)}); err != nil {
+		return fmt.Errorf("send SIGHUP failed: %v, stderr: %s", err, stderr)
+	}
+	return nil
+}
+
+func verifyContainerMountRootInode(ctx context.Context, client *k8s.K8sClient, pod *corev1.Pod, containerName, mountPath string) error {
+	execCtx, cancel := withDefaultTimeout(ctx, defaultContainerExecTimeout)
+	defer cancel()
+	inode, stderr, err := client.ExecuteInContainer(execCtx, pod.Name, pod.Namespace, containerName,
+		[]string{"timeout", "3", "stat", "-c", "%i", mountPath})
+	if err != nil || strings.TrimSpace(inode) != "1" {
+		return fmt.Errorf("mount path %s is not accessible as JuiceFS root: inode=%q, err=%v, stderr=%s",
+			mountPath, strings.TrimSpace(inode), err, stderr)
+	}
+	return nil
+}
+
+func getContainerLogsSince(ctx context.Context, client *k8s.K8sClient, namespace, podName, containerName string, since metav1.Time) (string, error) {
+	raw, err := client.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{
+		Container: containerName,
+		SinceTime: &since,
+	}).DoRaw(ctx)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func checkMountRestartLogErrors(logs string) error {
+	recent := truncateBeforeLastSighup(logs)
+	if strings.Contains(recent, sidecarFuseBusyMarker) {
+		return &MountOptionsConflictError{
+			Msg: fmt.Sprintf("mount process ignored SIGHUP: %s", sidecarFuseBusyMarker),
 		}
-		return fmt.Errorf("mount argv mismatch at %d: got %q, want %q", i, actual[i], expected[i])
+	}
+	if strings.Contains(recent, mountArgsFlushFailedMarker) {
+		return fmt.Errorf("mount process failed to flush buffered data on SIGHUP: %s", strings.TrimSpace(recent))
+	}
+	if strings.Contains(recent, mountArgsRollbackMarker) {
+		return &MountOptionsValidationError{
+			Msg: fmt.Sprintf("new worker exited within 3s and supervisor rolled back to previous options; logs:\n%s", strings.TrimSpace(recent)),
+		}
 	}
 	return nil
 }
@@ -277,13 +417,9 @@ func (r *SidecarUpgradeRunner) PrepareShutdown(ctx context.Context) (*util.Juice
 		confName = util.GetJfsInternalFileNameOfContainer(container, ".config")
 	}
 	r.confPath = path.Join(mntPath, confName)
-	confContent, stderr, err := r.client.ExecuteInContainer(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName, []string{"cat", r.confPath})
+	jfsConf, err := readContainerJfsConfig(ctx, r.client, r.pod, r.target.ContainerName, r.confPath)
 	if err != nil {
-		return nil, fmt.Errorf("read %s failed: %v, stderr: %s", r.confPath, err, stderr)
-	}
-	jfsConf, err := util.ParseConfig([]byte(confContent))
-	if err != nil {
-		return nil, fmt.Errorf("parse %s failed: %w", r.confPath, err)
+		return nil, err
 	}
 	r.mountPath = mntPath
 	currentImage, currentCmd, cmdKnown, err := sidecar.EffectiveSidecarState(r.pod, *container)
@@ -291,7 +427,7 @@ func (r *SidecarUpgradeRunner) PrepareShutdown(ctx context.Context) (*util.Juice
 		return nil, err
 	}
 	if !r.isCe && !cmdKnown {
-		currentCmd, _, err = r.readProcessCmdline(ctx, jfsConf.Pid)
+		currentCmd, err = readActiveMountArgv(jfsConf, mntPath)
 		if err != nil {
 			return nil, err
 		}
@@ -436,14 +572,8 @@ func (r *SidecarUpgradeRunner) Sighup(ctx context.Context, jfsConf *util.JuiceCo
 	if r.updateArgs {
 		version := r.targetVersion
 		if version == "" && !r.updateBinary {
-			stdout, stderr, err := r.client.ExecuteInContainer(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName,
-				[]string{"sh", "-c", canaryVersionCommand(r.isCe)})
-			if err != nil {
-				log.Info("failed to get sidecar version before updating mount arguments", "error", err, "stderr", stderr)
-			} else {
-				version = parseJuiceFSVersion(stdout)
-				r.targetVersion = version
-			}
+			version = readContainerBinaryVersion(ctx, r.client, r.pod, r.target.ContainerName, r.isCe)
+			r.targetVersion = version
 		}
 		if !supportsSidecarRestartArgs(version) {
 			r.sendMessage(mountArgumentSkipMessage(r.target,
@@ -458,7 +588,7 @@ func (r *SidecarUpgradeRunner) Sighup(ctx context.Context, jfsConf *util.JuiceCo
 					return err
 				}
 			}
-			supervisorVersion := r.readProcessVersion(ctx, r.supervisorPID)
+			supervisorVersion := readContainerProcessVersion(ctx, r.client, r.pod, r.target.ContainerName, r.supervisorPID)
 			if !supportsSidecarRestartArgsForProcesses(version, supervisorVersion) {
 				r.sendMessage(mountArgumentSkipMessage(r.target,
 					fmt.Sprintf("supervisor version %q is below 5.4.3 or unknown; recreate the pod before updating mount arguments", supervisorVersion), r.updateBinary))
@@ -481,10 +611,10 @@ func (r *SidecarUpgradeRunner) Sighup(ctx context.Context, jfsConf *util.JuiceCo
 		if changed := changedPodSpecMountOptions(r.currentCmd, r.targetCmd); len(changed) > 0 {
 			r.sendMessage(podSpecMountOptionsWarning(r.target, changed))
 		}
-		if err := r.writeRestartArgs(ctx, r.supervisorPID, r.targetCmd); err != nil {
+		if err := writeContainerRestartArgs(ctx, r.client, r.pod, r.target.ContainerName, r.supervisorPID, r.targetCmd); err != nil {
 			return err
 		}
-		defer r.removeRestartArgs(context.WithoutCancel(ctx), r.supervisorPID)
+		defer removeContainerRestartArgs(context.WithoutCancel(ctx), r.client, r.pod, r.target.ContainerName, r.supervisorPID)
 	}
 
 	r.sendMessage(fmt.Sprintf("send SIGHUP to sidecar %s/%s/%s", r.target.Namespace, r.target.PodName, r.target.ContainerName))
@@ -497,7 +627,7 @@ func (r *SidecarUpgradeRunner) Sighup(ctx context.Context, jfsConf *util.JuiceCo
 		return err
 	}
 	if r.updateArgs {
-		if err := r.verifyRestartedCommand(ctx, jfsConf.Pid, r.targetCmd); err != nil {
+		if err := r.verifyRestartedCommand(ctx, jfsConf.Pid, sighupAt, r.targetCmd); err != nil {
 			return err
 		}
 		r.sendMessage(fmt.Sprintf("mount arguments of sidecar %s/%s/%s updated to %q",
@@ -516,78 +646,30 @@ func (r *SidecarUpgradeRunner) Sighup(ctx context.Context, jfsConf *util.JuiceCo
 	return nil
 }
 
-func (r *SidecarUpgradeRunner) readProcessVersion(ctx context.Context, pid int) string {
-	stdout, stderr, err := r.client.ExecuteInContainer(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName,
-		[]string{fmt.Sprintf("/proc/%d/exe", pid), "-V"})
-	if err != nil {
-		log.Info("failed to get sidecar supervisor version before updating mount arguments", "pid", pid, "error", err, "stderr", stderr)
-		return ""
-	}
-	version := parseJuiceFSVersion(stdout)
-	if version == "" {
-		log.Info("failed to parse sidecar supervisor version", "pid", pid, "output", stdout)
-	}
-	return version
-}
-
-func (r *SidecarUpgradeRunner) readProcessCmdline(ctx context.Context, pid int) ([]string, bool, error) {
-	stdout, stderr, err := r.client.ExecuteInContainer(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName,
-		[]string{"cat", fmt.Sprintf("/proc/%d/cmdline", pid)})
-	if err != nil {
-		return nil, false, fmt.Errorf("read process %d cmdline: %w, stderr: %s", pid, err, stderr)
-	}
-	argv, rewritten := parseProcCmdline(strings.TrimSuffix(stdout, "\x00"))
-	if len(argv) == 0 {
-		return nil, false, fmt.Errorf("process %d cmdline is empty", pid)
-	}
-	return argv, rewritten, nil
-}
-
-func (r *SidecarUpgradeRunner) writeRestartArgs(ctx context.Context, supervisorPID int, args []string) error {
-	payload, err := marshalSidecarRestartArgs(args)
-	if err != nil {
-		return err
-	}
-	if err := r.client.ExecuteInContainerStream(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName,
-		[]string{"sh", "-c", restartArgsWriteCommand(supervisorPID)}, bytes.NewReader(payload), nil, nil); err != nil {
-		return fmt.Errorf("write sidecar restart args: %w", err)
-	}
-	return nil
-}
-
-func (r *SidecarUpgradeRunner) removeRestartArgs(ctx context.Context, supervisorPID int) {
-	_, _, _ = r.client.ExecuteInContainer(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName,
-		[]string{"rm", "-f", sidecarRestartArgsPath(supervisorPID)})
-}
-
-func (r *SidecarUpgradeRunner) verifyRestartedCommand(ctx context.Context, oldPID int, expected []string) error {
+func (r *SidecarUpgradeRunner) verifyRestartedCommand(ctx context.Context, oldPID int, sighupAt metav1.Time, expected []string) error {
 	verify := func() error {
-		content, stderr, err := r.client.ExecuteInContainer(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName, []string{"cat", r.confPath})
-		if err != nil {
-			return fmt.Errorf("read restarted sidecar config: %w, stderr: %s", err, stderr)
+		if podLogs, logErr := getContainerLogsSince(ctx, r.client, r.pod.Namespace, r.pod.Name, r.target.ContainerName, sighupAt); logErr == nil && podLogs != "" {
+			if err := checkMountRestartLogErrors(podLogs); err != nil {
+				return err
+			}
 		}
-		conf, err := util.ParseConfig([]byte(content))
-		if err != nil {
-			return err
-		}
-		actual, actualRewritten, err := r.readProcessCmdline(ctx, conf.Pid)
+		conf, err := readContainerJfsConfig(ctx, r.client, r.pod, r.target.ContainerName, r.confPath)
 		if err != nil {
 			return err
 		}
-		if err := validateRestartedCommand(oldPID, conf.Pid, actual, expected, actualRewritten); err != nil {
+		actual, err := readActiveMountArgv(conf, r.mountPath)
+		if err != nil {
 			return err
 		}
-		inode, stderr, err := r.client.ExecuteInContainer(ctx, r.pod.Name, r.pod.Namespace, r.target.ContainerName,
-			[]string{"timeout", "3", "stat", "-c", "%i", r.mountPath})
-		if err != nil || strings.TrimSpace(inode) != "1" {
-			return fmt.Errorf("mount path %s is not accessible as JuiceFS root: inode=%q, err=%v, stderr=%s", r.mountPath, strings.TrimSpace(inode), err, stderr)
+		if err := validateRestartedCommand(oldPID, conf.Pid, actual, expected); err != nil {
+			return err
 		}
-		return nil
+		return verifyContainerMountRootInode(ctx, r.client, r.pod, r.target.ContainerName, r.mountPath)
 	}
 	if err := verify(); err != nil {
 		return err
 	}
-	timer := time.NewTimer(3 * time.Second)
+	timer := time.NewTimer(defaultMountArgsStabilityWindow)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -816,12 +898,12 @@ func getCanaryBinaryVersion(ctx context.Context, client *k8s.K8sClient, canaryPo
 }
 
 // evaluateSidecarRestartLog reports whether the sidecar mount process has restarted
-// with the expected version, or an error when the SIGHUP was refused.
+// with the expected version, or an error when the SIGHUP was refused or rolled back.
 func evaluateSidecarRestartLog(logs string, expectVersion string) (bool, error) {
-	logs = truncateBeforeLastSighup(logs)
-	if strings.Contains(logs, sidecarFuseBusyMarker) {
-		return false, fmt.Errorf("mount process ignored SIGHUP: %s", sidecarFuseBusyMarker)
+	if err := checkMountRestartLogErrors(logs); err != nil {
+		return false, err
 	}
+	logs = truncateBeforeLastSighup(logs)
 	for _, line := range strings.Split(logs, "\n") {
 		if !strings.Contains(line, sidecarRestartedMarker) {
 			continue
@@ -846,12 +928,9 @@ func waitForSidecarRestart(ctx context.Context, client *k8s.K8sClient, target Si
 
 	var lastLogs string
 	for {
-		logs, err := client.CoreV1().Pods(target.Namespace).GetLogs(target.PodName, &corev1.PodLogOptions{
-			Container: target.ContainerName,
-			SinceTime: &sighupAt,
-		}).DoRaw(ctx)
+		logs, err := getContainerLogsSince(ctx, client, target.Namespace, target.PodName, target.ContainerName, sighupAt)
 		if err == nil {
-			lastLogs = string(logs)
+			lastLogs = logs
 			done, evalErr := evaluateSidecarRestartLog(lastLogs, expectVersion)
 			if evalErr != nil {
 				return fmt.Errorf("sidecar %s/%s/%s failed to restart: %w", target.Namespace, target.PodName, target.ContainerName, evalErr)

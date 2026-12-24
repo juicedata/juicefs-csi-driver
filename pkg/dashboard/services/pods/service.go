@@ -27,6 +27,7 @@ import (
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/utils"
+	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/grace"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 )
 
@@ -84,6 +85,8 @@ type PodService interface {
 	WarmupPod(c *gin.Context, namespace, name, container string)
 	StatsPod(c *gin.Context, namespace, name, container string)
 	DownloadDebugFile(c *gin.Context, namespace, name, container string) error
+	GetMountOptions(ctx context.Context, pod *corev1.Pod, container string) (*grace.MountOptionsState, error)
+	ApplyMountOptions(ctx context.Context, pod *corev1.Pod, container string, req grace.ApplyMountOptionsRequest) (*grace.ApplyMountOptionsResult, error)
 }
 
 func NewPodService(client client.Client, k8sClient *k8sclient.K8sClient, kubeconfig *rest.Config, enableManager bool) PodService {

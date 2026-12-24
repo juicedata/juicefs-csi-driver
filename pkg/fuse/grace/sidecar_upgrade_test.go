@@ -1,11 +1,14 @@
 package grace
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChangedPodSpecMountOptions(t *testing.T) {
@@ -123,14 +126,14 @@ func TestMarshalSidecarRestartArgsPreservesOrderedArgv(t *testing.T) {
 func TestValidateRestartedCommand(t *testing.T) {
 	desired := []string{"/usr/bin/juicefs", "volume", "/jfs/path", "-o", "foreground,no-update"}
 	actual := append([]string{"/usr/local/juicefs/mount/jfsmount"}, desired[1:]...)
-	if err := validateRestartedCommand(101, 102, actual, desired, false); err != nil {
+	if err := validateRestartedCommand(101, 102, actual, desired); err != nil {
 		t.Fatalf("validateRestartedCommand() error = %v", err)
 	}
-	if err := validateRestartedCommand(101, 101, actual, desired, false); err == nil {
+	if err := validateRestartedCommand(101, 101, actual, desired); err == nil {
 		t.Fatal("expected unchanged PID error")
 	}
 	actual[len(actual)-1] = "foreground"
-	if err := validateRestartedCommand(101, 102, actual, desired, false); err == nil {
+	if err := validateRestartedCommand(101, 102, actual, desired); err == nil {
 		t.Fatal("expected argv mismatch error")
 	}
 }
@@ -139,72 +142,13 @@ func TestValidateRestartedCommandLengthMismatchIncludesArgv(t *testing.T) {
 	actual := []string{"/usr/local/juicefs/mount/jfsmount", "mount", "volume", "/jfs/path", "-o", "foreground", "--cache-size", "1024"}
 	expected := []string{"/sbin/mount.juicefs", "volume", "/jfs/path", "-o", "foreground,cache-size=1024"}
 
-	err := validateRestartedCommand(101, 102, actual, expected, false)
+	err := validateRestartedCommand(101, 102, actual, expected)
 	if err == nil {
 		t.Fatal("expected argv length mismatch error")
 	}
 	want := fmt.Sprintf("mount argv length mismatch: got 8 (actual %q), want 5 (expected %q)", actual, expected)
 	if err.Error() != want {
 		t.Fatalf("error = %q, want %q", err, want)
-	}
-}
-
-// TestParseProcCmdlineAndValidateRestartedCommand reproduces the production
-// failure: the jfs supervisor rewrote /proc/<pid>/cmdline via setproctitle,
-// so the old NUL-split parsed it as one space-joined string plus 7 empty
-// elements and the strict comparison failed with "got 8, want 5".
-func TestParseProcCmdline(t *testing.T) {
-	title := "/usr/local/juicefs/mount/jfsmount chaos-test /jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304 -o foreground,no-update,cache-group=cachegroup,no-sharing,cache-size=10,cache-dir=/data/cache,enable-acl,enable-xattr,no-update,subdir=pvc-9f750d1e-fa8b-429c-b9be-6752a"
-	argv, rewritten := parseProcCmdline(title + strings.Repeat("\x00", 8))
-	if !rewritten {
-		t.Fatal("parseProcCmdline() rewritten = false, want true for setproctitle cmdline")
-	}
-	want := []string{
-		"/usr/local/juicefs/mount/jfsmount", "chaos-test", "/jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304", "-o",
-		"foreground,no-update,cache-group=cachegroup,no-sharing,cache-size=10,cache-dir=/data/cache,enable-acl,enable-xattr,no-update,subdir=pvc-9f750d1e-fa8b-429c-b9be-6752a",
-	}
-	if !reflect.DeepEqual(argv, want) {
-		t.Fatalf("argv = %#v, want %#v", argv, want)
-	}
-	if old := strings.Split(strings.TrimSuffix(title+strings.Repeat("\x00", 8), "\x00"), "\x00"); len(old) != 8 {
-		t.Fatalf("sanity check failed: old parsing produced %d elements, want 8", len(old))
-	}
-
-	argv, rewritten = parseProcCmdline("/sbin/mount.juicefs\x00chaos-test\x00/jfs/mp\x00-o\x00foreground,no-update")
-	if rewritten {
-		t.Fatal("parseProcCmdline() rewritten = true, want false for NUL-separated cmdline")
-	}
-	if !reflect.DeepEqual(argv, []string{"/sbin/mount.juicefs", "chaos-test", "/jfs/mp", "-o", "foreground,no-update"}) {
-		t.Fatalf("argv = %#v", argv)
-	}
-}
-
-func TestValidateRestartedCommandRewrittenTitleToleratesTruncation(t *testing.T) {
-	expected := []string{
-		"/sbin/mount.juicefs", "chaos-test", "/jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304", "-o",
-		"foreground,no-update,cache-group=cachegroup,no-sharing,cache-size=10,cache-dir=/data/cache,enable-acl,enable-xattr,no-update,subdir=pvc-9f750d1e-fa8b-429c-b9be-6752a82fb304",
-	}
-	// The setproctitle title was truncated to the original argv area: the
-	// trailing "82fb304" of subdir is cut off.
-	truncated := []string{
-		"/usr/local/juicefs/mount/jfsmount", "chaos-test", "/jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304", "-o",
-		"foreground,no-update,cache-group=cachegroup,no-sharing,cache-size=10,cache-dir=/data/cache,enable-acl,enable-xattr,no-update,subdir=pvc-9f750d1e-fa8b-429c-b9be-6752a",
-	}
-	if err := validateRestartedCommand(101, 102, truncated, expected, true); err != nil {
-		t.Fatalf("truncated setproctitle argv should pass: %v", err)
-	}
-	if err := validateRestartedCommand(101, 102, expected[:4], expected, true); err != nil {
-		t.Fatalf("setproctitle argv with lost trailing args should pass: %v", err)
-	}
-	if err := validateRestartedCommand(101, 102, truncated, expected, false); err == nil {
-		t.Fatal("strict argv comparison should reject truncated argv")
-	}
-	rolledBack := []string{
-		"/usr/local/juicefs/mount/jfsmount", "chaos-test", "/jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304", "-o",
-		"foreground,no-update,cache-group=cachegroup,no-sharing,cache-size=1024",
-	}
-	if err := validateRestartedCommand(101, 102, rolledBack, expected, true); err == nil {
-		t.Fatal("setproctitle argv with different args should fail")
 	}
 }
 
@@ -218,5 +162,139 @@ func TestRestartArgsWriteCommandIsAtomicAndPrivate(t *testing.T) {
 	want := `set -e; umask 077; tmp=/tmp/jfs_restart_args.42.tmp.$$; trap 'rm -f "$tmp"' EXIT; cat >"$tmp"; chmod 600 "$tmp"; mv -f "$tmp" /tmp/jfs_restart_args.42; trap - EXIT`
 	if got := restartArgsWriteCommand(42); got != want {
 		t.Fatalf("command = %q, want %q", got, want)
+	}
+}
+
+func TestParseJfsConfigMountArgv(t *testing.T) {
+	tests := []struct {
+		name      string
+		metaArgs  string
+		mountPath string
+		want      []string
+		wantOK    bool
+	}{
+		{
+			name:      "standard long mount argv",
+			metaArgs:  "/usr/local/juicefs/mount/jfsmount chaos-test /jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304 -o foreground,no-update,cache-group=cachegroup,no-sharing,cache-size=10,cache-dir=/data/cache,enable-acl,enable-xattr,subdir=pvc-9f750d1e-fa8b-429c-b9be-6752a82fb304",
+			mountPath: "/jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304",
+			want: []string{
+				"/usr/local/juicefs/mount/jfsmount",
+				"chaos-test",
+				"/jfs/9f750d1e-fa8b-429c-b9be-6752a82fb304",
+				"-o",
+				"foreground,no-update,cache-group=cachegroup,no-sharing,cache-size=10,cache-dir=/data/cache,enable-acl,enable-xattr,subdir=pvc-9f750d1e-fa8b-429c-b9be-6752a82fb304",
+			},
+			wantOK: true,
+		},
+		{
+			name:      "preserves spaces inside options",
+			metaArgs:  "/sbin/mount.juicefs myvol /jfs/mp -o foreground,cache-dir=/cache dir,no-update",
+			mountPath: "/jfs/mp",
+			want:      []string{"/sbin/mount.juicefs", "myvol", "/jfs/mp", "-o", "foreground,cache-dir=/cache dir,no-update"},
+			wantOK:    true,
+		},
+		{
+			name:      "empty metaArgs",
+			metaArgs:  "",
+			mountPath: "/jfs/mp",
+			wantOK:    false,
+		},
+		{
+			name:      "mismatched mountPath",
+			metaArgs:  "/sbin/mount.juicefs myvol /jfs/other -o foreground",
+			mountPath: "/jfs/mp",
+			wantOK:    false,
+		},
+		{
+			name:      "missing -o flag",
+			metaArgs:  "/sbin/mount.juicefs myvol /jfs/mp",
+			mountPath: "/jfs/mp",
+			wantOK:    false,
+		},
+		{
+			name:      "missing source",
+			metaArgs:  "/sbin/mount.juicefs /jfs/mp -o foreground",
+			mountPath: "/jfs/mp",
+			wantOK:    false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseJfsConfigMountArgv(tt.metaArgs, tt.mountPath)
+			if ok != tt.wantOK {
+				t.Fatalf("parseJfsConfigMountArgv() ok = %v, want %v (got=%#v)", ok, tt.wantOK, got)
+			}
+			if ok && !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("parseJfsConfigMountArgv() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckMountRestartLogErrors(t *testing.T) {
+	t.Run("normal restart logs pass", func(t *testing.T) {
+		logs := "2026/12/20 received signal hangup\n2026/12/20 JuiceFS version 5.4.3\n"
+		if err := checkMountRestartLogErrors(logs); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("busy fuse session returns conflict error", func(t *testing.T) {
+		logs := "received signal hangup\nFUSE session is busy, don't restart\n"
+		err := checkMountRestartLogErrors(logs)
+		var conflictErr *MountOptionsConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("err = %T (%v), want *MountOptionsConflictError", err, err)
+		}
+	})
+
+	t.Run("rollback returns validation error", func(t *testing.T) {
+		logs := "received signal hangup\nunknown flag: --bad\nmount process with new args exited in 120ms, rollback to previous args\n"
+		err := checkMountRestartLogErrors(logs)
+		var valErr *MountOptionsValidationError
+		if !errors.As(err, &valErr) {
+			t.Fatalf("err = %T (%v), want *MountOptionsValidationError", err, err)
+		}
+		if !strings.Contains(err.Error(), "unknown flag: --bad") {
+			t.Fatalf("expected diagnostic log context in error, got %q", err.Error())
+		}
+	})
+
+	t.Run("flush failed returns error", func(t *testing.T) {
+		logs := "received signal hangup\nflush buffered data failed: connection refused, don't restart\n"
+		err := checkMountRestartLogErrors(logs)
+		if err == nil || !strings.Contains(err.Error(), "flush buffered data failed") {
+			t.Fatalf("err = %v, want flush failed error", err)
+		}
+	})
+
+	t.Run("stale error before last sighup is ignored", func(t *testing.T) {
+		logs := "received signal hangup\nrollback to previous args\nreceived signal hangup\nJuiceFS version 5.4.3\n"
+		if err := checkMountRestartLogErrors(logs); err != nil {
+			t.Fatalf("unexpected error for stale rollback before last sighup: %v", err)
+		}
+	})
+}
+
+func TestWithDefaultTimeout(t *testing.T) {
+	ctx, cancel := withDefaultTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("expected deadline to be set on background context")
+	}
+	if remaining := time.Until(deadline); remaining <= 0 || remaining > 100*time.Millisecond {
+		t.Fatalf("unexpected deadline remaining: %v", remaining)
+	}
+
+	shortParent, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	parentDeadline, _ := shortParent.Deadline()
+	child, childCancel := withDefaultTimeout(shortParent, time.Second)
+	defer childCancel()
+	childDeadline, _ := child.Deadline()
+	if !childDeadline.Equal(parentDeadline) {
+		t.Fatalf("expected shorter parent deadline %v to be preserved, got %v", parentDeadline, childDeadline)
 	}
 }
