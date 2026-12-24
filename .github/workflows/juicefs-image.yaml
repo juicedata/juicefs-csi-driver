@@ -302,7 +302,7 @@ jobs:
         uses: slackapi/slack-github-action@v1.23.0
         with:
           channel-id: "${{ vars.SLACK_CHANNEL_ID_FOR_RELEASE_NOTICE }}"
-          slack-message: "✅ Mount image pushed to Docker Hub: docker.io/juicedata/mount:${{ env.IMAGE_TAG }} ${{ env.SLACK_MENTION }}"
+          slack-message: "✅ Mount image built successfully ${{ env.SLACK_MENTION }}.\n🐳 Image in dockerhub: docker.io/juicedata/mount:${{ env.IMAGE_TAG }}"
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
       - name: sync image
@@ -319,7 +319,7 @@ jobs:
         uses: slackapi/slack-github-action@v1.23.0
         with:
           channel-id: "${{ vars.SLACK_CHANNEL_ID_FOR_RELEASE_NOTICE }}"
-          slack-message: "✅ Mount image synced to ACR: registry.cn-hangzhou.aliyuncs.com/juicedata/mount:${{ env.IMAGE_TAG }} ${{ env.SLACK_MENTION }}. Also available in regions cn-beijing, cn-shanghai, cn-guangzhou, cn-wulanchabu and cn-hongkong."
+          slack-message: "☁️ Image in ACR: registry.cn-hangzhou.aliyuncs.com/juicedata/mount:${{ env.IMAGE_TAG }} ${{ env.SLACK_MENTION }} \n  Also available in regions: cn-beijing, cn-shanghai, cn-guangzhou, cn-wulanchabu and cn-hongkong."
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
       - name: Send Slack notification on failure
