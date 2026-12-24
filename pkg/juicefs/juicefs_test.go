@@ -22,11 +22,14 @@ package juicefs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,15 +38,22 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	k8sexec "k8s.io/utils/exec"
 	"k8s.io/utils/mount"
 
+	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
 	"github.com/juicedata/juicefs-csi-driver/pkg/driver/mocks"
 	podmount "github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount"
 	mntmock "github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mount/mocks"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
 )
 
 var _ = Describe("jfs", func() {
@@ -1260,3 +1270,321 @@ func Test_juicefs_validTarget(t *testing.T) {
 		})
 	}
 }
+
+// versionPods gives each write of a pod a new resourceVersion, as the API server does and the fake client doesn't
+func versionPods(client *fake.Clientset) {
+	tracker := client.Tracker()
+	var version atomic.Int64
+	client.PrependReactor("*", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		switch action.GetVerb() {
+		case "create", "update", "patch":
+		default:
+			return false, nil, nil
+		}
+		_, obj, err := k8stesting.ObjectReaction(tracker)(action)
+		if err != nil {
+			return true, nil, err
+		}
+		pod := obj.(*corev1.Pod)
+		pod.ResourceVersion = fmt.Sprint(version.Add(1))
+		return true, pod, tracker.Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, pod.Namespace)
+	})
+}
+
+var _ = Describe("Unmounting a target of a mount that keeps staging blocks", func() {
+	var (
+		ctx      = context.Background()
+		volumeId = "pvc-flush"
+		target   = "/var/lib/kubelet/pods/uid-1/volumes/kubernetes.io~csi/pvc-flush/mount"
+		other    = "/var/lib/kubelet/pods/uid-2/volumes/kubernetes.io~csi/pvc-flush/mount"
+		client   *k8s.K8sClient
+		j        juicefs
+		patches  []*Patches
+		mntPath  string
+		mu       sync.Mutex
+		umounted []string
+	)
+	BeforeEach(func() {
+		fakeClient := fake.NewSimpleClientset()
+		versionPods(fakeClient)
+		client = &k8s.K8sClient{Interface: fakeClient}
+		mounter := mount.SafeFormatAndMount{Interface: mount.New(""), Exec: k8sexec.New()}
+		j = juicefs{
+			K8sClient:          client,
+			SafeFormatAndMount: mounter,
+			mnt:                podmount.NewPodMount(client, mounter),
+		}
+		var err error
+		mntPath, err = os.MkdirTemp("", "jfs-mnt")
+		Expect(err).Should(BeNil())
+		DeferCleanup(os.RemoveAll, mntPath)
+		mu.Lock()
+		umounted = nil
+		mu.Unlock()
+		patches = append(patches,
+			ApplyMethod(reflect.TypeOf(&exec.Cmd{}), "CombinedOutput", func(_ *exec.Cmd) ([]byte, error) {
+				return []byte("not mounted"), errors.New("not mounted")
+			}),
+			ApplyFunc(util.GetMountPathOfPod, func(pod corev1.Pod) (string, string, error) {
+				return mntPath, volumeId, nil
+			}),
+			ApplyFunc(util.UmountPath, func(_ context.Context, sourcePath string, _ bool) error {
+				mu.Lock()
+				defer mu.Unlock()
+				umounted = append(umounted, sourcePath)
+				return nil
+			}),
+		)
+	})
+	AfterEach(func() {
+		for _, patch := range patches {
+			patch.Reset()
+		}
+		patches = nil
+	})
+
+	umounts := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), umounted...)
+	}
+	createMountPod := func(annotations map[string]string, targets ...string) *corev1.Pod {
+		anno := map[string]string{}
+		for k, v := range annotations {
+			anno[k] = v
+		}
+		for _, t := range targets {
+			anno[util.GetReferenceKey(t)] = t
+		}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      podmount.GenPodNameByUniqueId(volumeId, false),
+				Namespace: config.Namespace,
+				Labels: map[string]string{
+					common.PodTypeKey:          common.PodTypeValue,
+					common.PodUniqueIdLabelKey: volumeId,
+				},
+				Annotations: anno,
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    common.MountContainerName,
+					Image:   "juicedata/mount:ce-v1.4.2",
+					Command: []string{"sh", "-c", "exec /bin/mount.juicefs redis://127.0.0.1/6379 /jfs/" + volumeId},
+				}},
+			},
+		}
+		_, err := client.CreatePod(ctx, pod)
+		Expect(err).Should(BeNil())
+		return pod
+	}
+	flushStaging := func(more ...string) map[string]string {
+		anno := map[string]string{common.FlushStagingKey: common.True}
+		for i := 0; i+1 < len(more); i += 2 {
+			anno[more[i]] = more[i+1]
+		}
+		return anno
+	}
+	writeStats := func(blocks int) {
+		stats := fmt.Sprintf("juicefs_fuse_ops_total 42\njuicefs_staging_blocks %d\njuicefs_staging_block_bytes %d\n", blocks, blocks<<22)
+		Expect(os.WriteFile(path.Join(mntPath, ".stats"), []byte(stats), 0644)).Should(Succeed())
+	}
+	events := func(eventType string) []corev1.Event {
+		list, err := client.CoreV1().Events(config.Namespace).List(ctx, metav1.ListOptions{})
+		Expect(err).Should(BeNil())
+		var found []corev1.Event
+		for _, e := range list.Items {
+			if e.Type == eventType {
+				found = append(found, e)
+			}
+		}
+		return found
+	}
+	getPod := func(pod *corev1.Pod) (*corev1.Pod, error) {
+		return client.GetPod(ctx, pod.Name, pod.Namespace)
+	}
+
+	It("keeps the mount, the ref and the mount pod of the last target while staging blocks are not uploaded", func() {
+		pod := createMountPod(flushStaging(), target)
+		writeStats(3)
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).Should(MatchError(ContainSubstring("3 staging blocks")))
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(target)))
+		Expect(umounts()).Should(BeEmpty())
+		normal := events(corev1.EventTypeNormal)
+		Expect(normal).Should(HaveLen(1))
+		Expect(normal[0].Message).Should(ContainSubstring("3 staging blocks"))
+		Expect(normal[0].InvolvedObject.Kind).Should(Equal("Pod"))
+		Expect(normal[0].InvolvedObject.Name).Should(Equal(pod.Name))
+	})
+
+	It("unmounts and deletes the mount pod once its staging blocks are uploaded", func() {
+		pod := createMountPod(flushStaging(), target)
+		writeStats(0)
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).Should(BeNil())
+		_, err = getPod(pod)
+		Expect(k8serrors.IsNotFound(err)).Should(BeTrue())
+		Expect(umounts()).Should(Equal([]string{mntPath}))
+		Expect(events(corev1.EventTypeWarning)).Should(BeEmpty())
+	})
+
+	It("keeps the mount when its stats can't be read", func() {
+		// no stats file, as on a path the mount is gone from
+		pod := createMountPod(flushStaging(), target)
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).ShouldNot(BeNil())
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(target)))
+		Expect(umounts()).Should(BeEmpty())
+	})
+
+	It("removes only the ref while other targets use the mount", func() {
+		pod := createMountPod(flushStaging(), target, other)
+		writeStats(3)
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).Should(BeNil())
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).ShouldNot(HaveKey(util.GetReferenceKey(target)))
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(other)))
+		Expect(umounts()).Should(BeEmpty())
+		Expect(events(corev1.EventTypeNormal)).Should(BeEmpty())
+	})
+
+	It("keeps the mount when the other target is unmounted while it waits for the lock", func() {
+		pod := createMountPod(flushStaging(), target, other)
+		writeStats(0)
+		var once sync.Once
+		patches = append(patches, ApplyFunc(config.LockPod, func(ctx context.Context, _ string) (func(), error) {
+			once.Do(func() {
+				Expect(resource.DelPodAnnotation(ctx, client, pod.Name, pod.Namespace, []string{util.GetReferenceKey(other)})).Should(Succeed())
+			})
+			return func() {}, nil
+		}))
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).ShouldNot(BeNil())
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(target)))
+		Expect(umounts()).Should(BeEmpty())
+
+		By("unmounting the target again")
+		Expect(j.JfsUnmount(ctx, volumeId, target)).Should(Succeed())
+		_, err = getPod(pod)
+		Expect(k8serrors.IsNotFound(err)).Should(BeTrue())
+	})
+
+	It("keeps the mount when another target writes to it and is unmounted while it waits for the lock", func() {
+		pod := createMountPod(flushStaging(), target)
+		writeStats(0)
+		var once sync.Once
+		patches = append(patches, ApplyFunc(config.LockPod, func(ctx context.Context, _ string) (func(), error) {
+			once.Do(func() {
+				Expect(resource.AddPodAnnotation(ctx, client, pod.Name, pod.Namespace, map[string]string{util.GetReferenceKey(other): other})).Should(Succeed())
+				writeStats(3)
+				Expect(resource.DelPodAnnotation(ctx, client, pod.Name, pod.Namespace, []string{util.GetReferenceKey(other)})).Should(Succeed())
+			})
+			return func() {}, nil
+		}))
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).ShouldNot(BeNil())
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(target)))
+		Expect(umounts()).Should(BeEmpty())
+
+		By("unmounting the target again, which reads the staging blocks again")
+		Expect(j.JfsUnmount(ctx, volumeId, target)).Should(MatchError(ContainSubstring("3 staging blocks")))
+		writeStats(0)
+		Expect(j.JfsUnmount(ctx, volumeId, target)).Should(Succeed())
+		_, err = getPod(pod)
+		Expect(k8serrors.IsNotFound(err)).Should(BeTrue())
+	})
+
+	It("keeps the mount when the mount pod can't be read again under the lock", func() {
+		pod := createMountPod(flushStaging(), target)
+		writeStats(0)
+		var locked atomic.Bool
+		patches = append(patches, ApplyFunc(config.LockPod, func(context.Context, string) (func(), error) {
+			locked.Store(true)
+			return func() {}, nil
+		}))
+		client.Interface.(*fake.Clientset).PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if locked.Load() {
+				return true, nil, errors.New("apiserver unavailable")
+			}
+			return false, nil, nil
+		})
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).Should(MatchError(ContainSubstring("apiserver unavailable")))
+		locked.Store(false)
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(target)))
+		Expect(umounts()).Should(BeEmpty())
+	})
+
+	It("warns, and keeps the mount, when staging blocks stay for long", func() {
+		passed := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+		pod := createMountPod(flushStaging(common.FlushStagingWarnAtKey, passed), target)
+		writeStats(3)
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).Should(MatchError(ContainSubstring("3 staging blocks")))
+		current, err := getPod(pod)
+		Expect(err).Should(BeNil())
+		Expect(current.Annotations).Should(HaveKey(util.GetReferenceKey(target)))
+		warnAt, err := util.GetTime(current.Annotations[common.FlushStagingWarnAtKey])
+		Expect(err).Should(BeNil())
+		Expect(warnAt).Should(BeTemporally(">", time.Now()))
+		warnings := events(corev1.EventTypeWarning)
+		Expect(warnings).Should(HaveLen(1))
+		Expect(warnings[0].Message).Should(ContainSubstring("3 staging blocks"))
+		Expect(warnings[0].Message).Should(ContainSubstring(common.FlushStagingKey))
+		Expect(umounts()).Should(BeEmpty())
+	})
+
+	It("doesn't tell again before the next warning is due", func() {
+		due := time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339)
+		createMountPod(flushStaging(common.FlushStagingWarnAtKey, due), target)
+		writeStats(3)
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).ShouldNot(BeNil())
+		Expect(events(corev1.EventTypeNormal)).Should(BeEmpty())
+		Expect(events(corev1.EventTypeWarning)).Should(BeEmpty())
+	})
+
+	It("unmounts at once when the option is not set", func() {
+		pod := createMountPod(nil, target)
+		writeStats(3)
+
+		err := j.JfsUnmount(ctx, volumeId, target)
+
+		Expect(err).Should(BeNil())
+		_, err = getPod(pod)
+		Expect(k8serrors.IsNotFound(err)).Should(BeTrue())
+		Expect(umounts()).Should(Equal([]string{mntPath}))
+		Expect(events(corev1.EventTypeNormal)).Should(BeEmpty())
+	})
+})

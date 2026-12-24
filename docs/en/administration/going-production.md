@@ -484,6 +484,20 @@ Under the premise of fully understanding the risks of `--writeback`, if your sce
                   exit 0
     ```
 
+  * Set the `juicefs-flush-staging: "true"` annotation on the Mount Pod, so that CSI Node keeps the mount until the JuiceFS client has uploaded its write cache:
+
+    * When the last application Pod that uses the Mount Pod exits, CSI Node does not unmount the Mount Pod, nor delete it, until `juicefs_staging_blocks` in the `.stats` file of the mount point is 0. Until then, it fails the unmount of the volume of that application Pod, which kubelet retries, so the application Pod stays in Terminating, and `kubectl drain` waits for it;
+    * If CSI Node can't read the number, for example because the mount point is gone, it keeps waiting;
+    * CSI Node creates an event on the Mount Pod when it starts to wait, and a warning every 10 minutes after. To unmount the Mount Pod anyway, remove the annotation from it;
+    * When the Mount Pod itself is deleted, CSI Node keeps its mount until its container exits, so that a `preStop` like the one above can finish.
+
+    ```yaml title="values-mycluster.yaml"
+    globalConfig:
+      mountPodPatch:
+        - annotations:
+            juicefs-flush-staging: "true"
+    ```
+
 ## Avoid Using `fsGroup` {#avoid-using-fsgroup}
 
 JuiceFS does not support mapping the files in the file system to a specific Group ID when mounting. If you use `fsGroup` in your business Pod, the kubelet will recursively change the ownership and permissions of all files in the file system, which may cause your business Pod to start very slowly.

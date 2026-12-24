@@ -76,6 +76,13 @@ const (
 	DeleteDelayTimeKey = "juicefs-delete-delay"
 	DeleteDelayAtKey   = "juicefs-delete-at"
 
+	// FlushStagingKey mount pod annotation: when "true", CSI Node keeps the mount of the mount pod,
+	// once no app pod uses it, until its staging blocks are uploaded to the object storage, and,
+	// when the mount pod is deleted, until its container exits
+	FlushStagingKey = "juicefs-flush-staging"
+	// FlushStagingWarnAtKey mount pod annotation: when to warn next that the mount is still kept
+	FlushStagingWarnAtKey = "juicefs-flush-staging-warn-at"
+
 	// pod immediate reconciler key
 	ImmediateReconcilerKey = "juicefs-immediate-reconciler"
 
