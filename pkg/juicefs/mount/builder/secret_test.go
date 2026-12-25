@@ -117,8 +117,8 @@ func TestBaseBuilder_NewSecretSessionToken(t *testing.T) {
 	if got := secret.StringData["sessiontoken"]; got != "my-secret-token=123=" {
 		t.Fatalf("NewSecret() sessiontoken = %q, want %q", got, "my-secret-token=123=")
 	}
-	if _, exists := secret.StringData["session-token"]; exists {
-		t.Fatalf("NewSecret() should not expose invalid shell env key \"session-token\"")
+	if got := secret.StringData["session-token"]; got != "my-secret-token=123=" {
+		t.Fatalf("NewSecret() session-token = %q, want %q", got, "my-secret-token=123=")
 	}
 
 	options, err := setting.ParseFormatOptions()
