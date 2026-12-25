@@ -1087,7 +1087,10 @@ func (s *JfsSetting) StripFormatOptions(parsedOptions [][]string, strippedKeys [
 		option := security.EscapeBashStr(pair[0])
 		if pair[1] != "" {
 			if strippedMap[pair[0]] {
-				option = fmt.Sprintf("%s=${%s}", option, pair[0])
+				// Strip hyphens so the placeholder is a valid POSIX shell variable name;
+				// otherwise sh parses e.g. ${session-token} as default-value expansion.
+				envKey := strings.ReplaceAll(pair[0], "-", "")
+				option = fmt.Sprintf("%s=${%s}", option, envKey)
 			} else {
 				option = fmt.Sprintf("%s=%s", option, security.EscapeBashStr(pair[1]))
 			}

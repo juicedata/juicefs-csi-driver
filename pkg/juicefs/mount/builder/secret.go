@@ -98,6 +98,10 @@ func (r *BaseBuilder) NewSecret() corev1.Secret {
 	if options, err := r.jfsSetting.ParseFormatOptions(); err == nil {
 		for _, pair := range options {
 			if pair[0] == "session-token" {
+				data["sessiontoken"] = pair[1]
+				// Retain the legacy key so existing mount pods referencing SecretKeyRef
+				// "session-token" do not fail with CreateContainerConfigError when their
+				// Secret is updated on pod reuse.
 				data["session-token"] = pair[1]
 			}
 		}
@@ -137,7 +141,7 @@ func (r *BaseBuilder) GetEnvKey() []string {
 			keys = append(keys, "passphrase")
 		}
 		if strings.Contains(r.jfsSetting.FormatOptions, "session-token") {
-			keys = append(keys, "session-token")
+			keys = append(keys, "sessiontoken")
 		}
 	}
 
