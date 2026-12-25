@@ -98,7 +98,7 @@ func (r *BaseBuilder) NewSecret() corev1.Secret {
 	if options, err := r.jfsSetting.ParseFormatOptions(); err == nil {
 		for _, pair := range options {
 			if pair[0] == "session-token" {
-				data["session-token"] = pair[1]
+				data["sessiontoken"] = pair[1]
 			}
 		}
 	}
@@ -137,7 +137,7 @@ func (r *BaseBuilder) GetEnvKey() []string {
 			keys = append(keys, "passphrase")
 		}
 		if strings.Contains(r.jfsSetting.FormatOptions, "session-token") {
-			keys = append(keys, "session-token")
+			keys = append(keys, "sessiontoken")
 		}
 	}
 
