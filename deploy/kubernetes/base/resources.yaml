@@ -508,6 +508,7 @@ spec:
           image: registry.k8s.io/sig-storage/csi-provisioner:v3.6.0
           args:
             - --csi-address=$(ADDRESS)
+            - --extra-create-metadata
             - --timeout=60s
             - --leader-election
             - --v=5

@@ -27,11 +27,21 @@ JuiceFS CSI Driver supports the CSI Volume Snapshot feature. You can use the `Vo
 
 JuiceFS CSI Driver uses the [`juicefs clone`](https://juicefs.com/docs/cloud/reference/command_reference/#snapshot) command to implement the snapshot feature.
 
-- **Create a Snapshot**: The CSI Driver starts a Job to clone the source directory to `.snapshots/<sourceVolumeID>/<snapshotID>` directory. The clone command uses `-p` to preserve file UID, GID, and mode.
+- **Create a Snapshot**: The Job mounts the file system root and clones the source volume's directory to `/.snapshots/<sourceVolumeID>/<snapshotID>`. The volume's `subdir` determines the source directory. The clone command uses `-p` to preserve file UIDs, GIDs, and mode.
 
-- **Restore a Snapshot**: The CSI Driver starts a Job to clone the snapshot directory to the new PV directory.
+  If the source has no active Mount Pod, the driver uses the configured mount options to determine the source directory. Specify `subdir` as a separate entry in `mountOptions`. Shared Mount Pods also support comma-separated options such as `debug,subdir=/team`. If the effective options specify different directories, the driver returns an error before starting the Job.
 
-- **Delete a Snapshot**: The CSI Driver starts a Job to delete `.snapshots/<sourceVolumeID>/<snapshotID>` directory.
+- **Restore a Snapshot**: The CSI Driver starts a Job to clone the snapshot directory to the directory mounted by the new PV. If the target volume has a `subdir` mount option, the restore destination is inside that subdirectory. If a PVC selector sets the target subdirectory, the external CSI provisioner must enable `--extra-create-metadata` to pass the PVC name and namespace to the driver. In Community Edition the snapshot and target volume must belong to the same file system. Specify the target volume's `subdir` as its own mount option. Set templates such as `subdir=/groups/${VOLUME_ID}` in `mountPodPatch`. The target PV's `mountOptions` must use the actual path. When using per-volume `subdir` templates with shared Mount Pods, upgrade the CSI nodes before restoring volumes. Republish volumes that already share a Mount Pod across multiple PVs before updating that Pod with a per-volume template.
+
+  With a global `subdir=/groups/${VOLUME_ID}` patch, a snapshot of `/groups/A/data` is stored at `/.snapshots/A/<snapshotID>` and can be restored to `/groups/B/copy`. The driver records the restored subdirectory in the new PV. If a later PVC label or mount patch selects a different directory, publish fails until the configuration matches again. Quota expansion and deletion use the recorded subdirectory.
+
+  If a mount patch sets the same `subdir` on every node, omit `nodeSelector`. The sidecar injector skips `nodeSelector: {}` if it has no node labels to match.
+
+- **Delete a Snapshot**: The Job deletes the archive recorded for that snapshot.
+
+Snapshot Jobs need credentials that can mount the filesystem root and access the volume and archive paths. A `subdir` in `mountPodPatch` still applies to application mounts. It does not restrict snapshot Jobs. If the root mount fails, the Job fails without retrying under a different directory. Retries reuse the snapshot Secret, so changing the credentials in the class Secret alone does not update an existing snapshot.
+
+For older snapshots with a `subdir` saved in their Secret, the driver continues to mount that directory for restores and deletion. Restore targets must be inside that directory. Existing archives are not moved.
 
 ## Usage
 
@@ -92,5 +102,4 @@ spec:
 ## Notes
 
 - Snapshot operations are asynchronous and executed by Kubernetes Jobs.
-- Snapshot data is stored in the `.snapshots` directory of the JuiceFS file system.
 - Please ensure that the JuiceFS file system has enough space to store snapshot data.

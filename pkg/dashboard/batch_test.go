@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -36,6 +37,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/dashboard/services/pods"
 	"github.com/juicedata/juicefs-csi-driver/pkg/fuse/grace"
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 )
 
 func TestNewUpgradeJobIncludesBatchUpgradeTimeoutEnv(t *testing.T) {
@@ -734,4 +736,62 @@ func TestListSidecarUpgradeTargetsEmpty(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, resp.Targets, 0)
 	assert.Equal(t, 0, resp.Total)
+}
+
+func TestSharedPodDiffResolvesVolumeSubdir(t *testing.T) {
+	old := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = old })
+	config.GlobalConfig = &config.Config{}
+	ref := "/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/pv-a/mount"
+	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "mounted", Namespace: "system", Labels: map[string]string{common.PodUniqueIdLabelKey: "fs"},
+		Annotations: map[string]string{common.UniqueId: "fs", common.JuicefsMountShareMode: "fsShareMount", util.GetReferenceKey(ref): ref},
+	}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Command: []string{"sh", "-c", "exec /sbin/mount.juicefs fs /jfs/fs -o subdir=/team"}}}}}
+	pv := corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-a"}}
+	pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{VolumeHandle: "volume", NodePublishSecretRef: &corev1.SecretReference{Name: "credentials", Namespace: "a"}}
+	consumerSecret := corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "credentials", Namespace: "a"},
+		Data:       map[string][]byte{"name": []byte("consumer")},
+	}
+	config.GlobalConfig.MountPodPatch = []config.MountPodPatch{{MountOptions: []string{"subdir=/groups/${VOLUME_ID}"}}}
+	idle := pod.DeepCopy()
+	idle.Name = "delayed"
+	ambiguous := pod.DeepCopy()
+	ambiguous.Name = "multiple"
+	other := strings.Replace(ref, "pv-a", "pv-b", 1)
+	ambiguous.Annotations[util.GetReferenceKey(other)] = other
+	delete(idle.Annotations, util.GetReferenceKey(ref))
+	_, diff, err := GenPodDiffs([]corev1.Pod{*idle, *ambiguous, pod}, false, []corev1.PersistentVolume{pv}, nil, []corev1.Secret{consumerSecret}, nil)
+	assert.NoError(t, err)
+	if assert.Len(t, diff, 1) {
+		assert.Equal(t, pod.Name, diff[0].Pod.Name)
+		assert.NotEqual(t, "consumer", diff[0].NewSetting.Name)
+		assert.Contains(t, diff[0].NewSetting.Options, "subdir=/groups/${VOLUME_ID}")
+	}
+}
+
+func TestMountPodDiffDoesNotTreatSharedIDAsPV(t *testing.T) {
+	old := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = old })
+	t.Setenv("SYS_NAMESPACE", "system")
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetGlobalConfigName(), Namespace: "system"},
+		Data:       map[string]string{"config.yaml": "mountPodPatch:\n  - mountOptions: ['subdir=/groups/${VOLUME_ID}']\n"},
+	}
+	api := &API{client: &k8sclient.K8sClient{Interface: fake.NewSimpleClientset(cm)}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Labels:      map[string]string{common.PodTypeKey: common.PodTypeValue, common.PodUniqueIdLabelKey: "fs"},
+		Annotations: map[string]string{common.JuicefsMountShareMode: "fsShareMount"},
+	}}
+	for _, pv := range []string{"pv-a", "pv-b"} {
+		target := "/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/" + pv + "/mount"
+		pod.Annotations[util.GetReferenceKey(target)] = target
+	}
+	config.GlobalConfig = &config.Config{}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/diff", nil)
+	c.Set("pod", pod)
+	api.getMountPodDiff()(c)
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 }

@@ -84,6 +84,9 @@ func TestBaseBuilder_NewSecretLimitsQuotaSetDuration(t *testing.T) {
 		jfsSetting: &config.JfsSetting{Attr: &config.PodAttr{}},
 	}).NewSecret()
 	script := secret.StringData[checkMountScriptName]
+	if strings.Count(script, `--path "${quotaPath}"`) != 2 {
+		t.Fatal("sidecar must preserve spaces in both quota paths")
+	}
 
 	for _, command := range []string{
 		"timeout 5 /usr/local/bin/juicefs quota set",

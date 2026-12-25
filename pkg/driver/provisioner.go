@@ -54,7 +54,7 @@ type provisionerService struct {
 	*k8s.K8sClient
 	leaderElection              bool
 	leaderElectionNamespace     string
-	snapClient                  *snapclientset.Clientset
+	snapClient                  snapclientset.Interface
 	leaderElectionLeaseDuration time.Duration
 	metrics                     *provisionerMetrics
 	quotaPool                   *dispatch.Pool
@@ -75,19 +75,23 @@ func newProvisionerMetrics(reg prometheus.Registerer) *provisionerMetrics {
 	return metrics
 }
 
+func newSnapshotClient(k8sClient *k8s.K8sClient) snapclientset.Interface {
+	if k8sClient == nil || k8sClient.RestConfig == nil {
+		return nil
+	}
+	client, err := snapclientset.NewForConfig(k8sClient.RestConfig)
+	if err != nil {
+		provisionerLog.Error(err, "cannot create snapshot client")
+		return nil
+	}
+	return client
+}
+
 func newProvisionerService(k8sClient *k8s.K8sClient, leaderElection bool,
 	leaderElectionNamespace string, leaderElectionLeaseDuration time.Duration, reg prometheus.Registerer) (provisionerService, error) {
 	jfs := juicefs.NewJfsProvider(nil, k8sClient)
 	if leaderElectionNamespace == "" {
 		leaderElectionNamespace = config.Namespace
-	}
-	var snapClient *snapclientset.Clientset
-	var err error
-	if k8sClient != nil && k8sClient.RestConfig != nil {
-		snapClient, err = snapclientset.NewForConfig(k8sClient.RestConfig)
-		if err != nil {
-			provisionerLog.Error(err, "cannot create snapshot client")
-		}
 	}
 	metrics := newProvisionerMetrics(reg)
 	return provisionerService{
@@ -98,7 +102,7 @@ func newProvisionerService(k8sClient *k8s.K8sClient, leaderElection bool,
 		leaderElectionLeaseDuration: leaderElectionLeaseDuration,
 		metrics:                     metrics,
 		quotaPool:                   dispatch.NewPool(defaultQuotaPoolNum),
-		snapClient:                  snapClient,
+		snapClient:                  newSnapshotClient(k8sClient),
 		volLocks:                    resource.NewVolumeLocks(),
 	}, nil
 }
@@ -147,6 +151,14 @@ func (j *provisionerService) setQuotaInProvisioner(
 		}
 	}
 	return nil
+}
+
+func secretStrings(secret *corev1.Secret) map[string]string {
+	data := make(map[string]string, len(secret.Data))
+	for k, v := range secret.Data {
+		data[k] = string(v)
+	}
+	return data
 }
 
 func (j *provisionerService) Provision(ctx context.Context, options provisioncontroller.ProvisionOptions) (*corev1.PersistentVolume, provisioncontroller.ProvisioningState, error) {
@@ -198,6 +210,7 @@ func (j *provisionerService) Provision(ctx context.Context, options provisioncon
 	for k, v := range scParams {
 		volCtx[k] = v
 	}
+	delete(volCtx, common.RestoredSubdirKey)
 	pv := &corev1.PersistentVolume{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: options.PVName,
@@ -248,37 +261,31 @@ func (j *provisionerService) Provision(ctx context.Context, options provisioncon
 		}
 	}
 
-	if config.GlobalConfig.EnableSetQuota == nil || *config.GlobalConfig.EnableSetQuota {
-		if config.GlobalConfig.EnableControllerSetQuota == nil || *config.GlobalConfig.EnableControllerSetQuota {
-			if util.SupportQuotaPathCreate(true, config.BuiltinCeVersion) && util.SupportQuotaPathCreate(false, config.BuiltinEeVersion) {
-				secret, err := j.K8sClient.GetSecret(ctx, scParams[common.ControllerExpandSecretName], scParams[common.ControllerExpandSecretNamespace])
-				if err == nil {
-					secretData := make(map[string]string)
-					for k, v := range secret.Data {
-						secretData[k] = string(v)
-					}
-					volCtx[common.ControllerQuotaSetKey] = "true"
-					cap := options.PVC.Spec.Resources.Requests.Storage().Value()
-					j.quotaPool.Run(context.Background(), func(ctx context.Context) {
-						if err := j.setQuotaInProvisioner(ctx, pvName, cap, mountOptions, subPath, secretData, volCtx); err != nil {
-							provisionerLog.Error(err, "set quota in provisioner error")
-						}
-					})
-				}
-			}
-		}
-	}
-
 	if options.PVC.Spec.DataSource != nil {
+		delete(volCtx, common.ControllerQuotaSetKey)
 		if j.snapClient == nil {
 			provisionerLog.Error(errors.New("snapshot client is nil"), "cannot restore data source")
-			return pv, provisioncontroller.ProvisioningFinished, nil
+			return nil, provisioncontroller.ProvisioningFinished, fmt.Errorf("cannot restore data source without snapshot client")
 		}
 		if err := j.RestoreDataSource(ctx, options.PVC, pv, options.PVC.Spec.DataSource, scParams); err != nil {
 			j.metrics.provisionErrors.Inc()
 			return nil, provisioncontroller.ProvisioningFinished, fmt.Errorf("error restoring data source: %v", err)
 		}
 		return pv, provisioncontroller.ProvisioningInBackground, nil
+	}
+
+	if controllerQuotaEnabled() {
+		secret, err := j.K8sClient.GetSecret(ctx, scParams[common.ControllerExpandSecretName], scParams[common.ControllerExpandSecretNamespace])
+		if err == nil {
+			secretData := secretStrings(secret)
+			volCtx[common.ControllerQuotaSetKey] = "true"
+			cap := options.PVC.Spec.Resources.Requests.Storage().Value()
+			j.quotaPool.Run(context.Background(), func(ctx context.Context) {
+				if err := j.setQuotaInProvisioner(ctx, pvName, cap, mountOptions, subPath, secretData, volCtx); err != nil {
+					provisionerLog.Error(err, "set quota in provisioner error")
+				}
+			})
+		}
 	}
 	return pv, provisioncontroller.ProvisioningFinished, nil
 }
@@ -319,9 +326,11 @@ func (j *provisionerService) RestoreDataSource(ctx context.Context, pvc *corev1.
 	targetVolumeID := pv.Spec.CSI.VolumeHandle
 	targetSubPath := pv.Spec.CSI.VolumeAttributes["subPath"]
 	provisionerLog.Info("Restoring volume from snapshot", "snapshotId", snapshotId, "sourceVolumeId", sourceVolumeId, "targetVolumeID", targetVolumeID, "targetSubPath", targetSubPath)
-	secrets := make(map[string]string)
-	secretName := pv.Spec.CSI.NodePublishSecretRef.Name
-	secretNamespace := pv.Spec.CSI.NodePublishSecretRef.Namespace
+	nodeRef := pv.Spec.CSI.NodePublishSecretRef
+	if nodeRef == nil || nodeRef.Name == "" || nodeRef.Namespace == "" {
+		return fmt.Errorf("restore requires a node publish secret")
+	}
+	secretName, secretNamespace := nodeRef.Name, nodeRef.Namespace
 	if scParams[common.ProvisionerSecretName] != "" && scParams[common.ProvisionerSecretNamespace] != "" {
 		secretName = scParams[common.ProvisionerSecretName]
 		secretNamespace = scParams[common.ProvisionerSecretNamespace]
@@ -330,11 +339,39 @@ func (j *provisionerService) RestoreDataSource(ctx context.Context, pvc *corev1.
 	if err != nil {
 		return fmt.Errorf("get secret %s/%s error: %v", secretNamespace, secretName, err)
 	}
-	for k, v := range secret.Data {
-		secrets[k] = string(v)
+	secrets := secretStrings(secret)
+	if secretName != nodeRef.Name || secretNamespace != nodeRef.Namespace {
+		nodeSecret, err := j.K8sClient.GetSecret(ctx, nodeRef.Name, nodeRef.Namespace)
+		if err != nil {
+			return fmt.Errorf("get node publish secret: %w", err)
+		}
+		settings := func(data map[string]string) (*config.JfsSetting, error) {
+			return config.ParseSetting(ctx, data, nil, nil, targetVolumeID, targetVolumeID, "", pv, pvc)
+		}
+		from, err := settings(secrets)
+		if err != nil {
+			return fmt.Errorf("cannot resolve provisioner filesystem")
+		}
+		to, err := settings(secretStrings(nodeSecret))
+		if err != nil || !from.SameFilesystem(to) {
+			return fmt.Errorf("provisioner and node publish secrets must use the same filesystem")
+		}
 	}
-	volCtx := pv.Spec.CSI.VolumeAttributes
-	return j.juicefs.RestoreSnapshot(ctx, snapshotId, sourceVolumeId, targetVolumeID, targetSubPath, secrets, volCtx)
+	volCtx, err := restoreVolumeContext(pv.Spec.CSI.VolumeAttributes, pv.Spec.MountOptions)
+	if err != nil {
+		return err
+	}
+	volCtx[common.PVCNameKey], volCtx[common.PVCNamespaceKey] = pvc.Name, pvc.Namespace
+	if err := j.juicefs.RestoreSnapshot(ctx, snapshotId, sourceVolumeId, targetVolumeID, targetSubPath, secrets, volCtx); err != nil {
+		return err
+	}
+	if root := volCtx[common.RestoredSubdirKey]; root != "" {
+		if pv.Spec.CSI.VolumeAttributes == nil {
+			pv.Spec.CSI.VolumeAttributes = map[string]string{}
+		}
+		pv.Spec.CSI.VolumeAttributes[common.RestoredSubdirKey] = root
+	}
+	return nil
 }
 
 func (j *provisionerService) Delete(ctx context.Context, volume *corev1.PersistentVolume) error {
@@ -370,10 +407,7 @@ func (j *provisionerService) Delete(ctx context.Context, volume *corev1.Persiste
 		provisionerLog.Error(err, "Get Secret error")
 		return err
 	}
-	secretData := make(map[string]string)
-	for k, v := range secret.Data {
-		secretData[k] = string(v)
-	}
+	secretData := secretStrings(secret)
 
 	provisionerLog.Info("Deleting volume subpath", "subPath", subPath)
 	if err := j.juicefs.JfsDeleteVol(ctx, volume.Name, subPath, secretData, volume.Spec.CSI.VolumeAttributes, volume.Spec.MountOptions); err != nil {

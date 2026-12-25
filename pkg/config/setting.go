@@ -21,10 +21,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -672,32 +674,47 @@ func GenPodAttrWithCfg(setting *JfsSetting, volCtx map[string]string, replaceTem
 	return nil
 }
 
-func MountPodPVName(mountPod *corev1.Pod) string {
-	// in `STORAGE_CLASS_SHARE_MOUNT` mode, the uniqueId is the storageClass name
-	// parse mountpod ref annotation to get the real pv name
-	// maybe has multiple pv, we need to get the first one deterministically
-	if resolveMountShareMode(mountPod) != "" && len(mountPod.Annotations) > 0 {
-		keys := make([]string, 0, len(mountPod.Annotations))
-		for k := range mountPod.Annotations {
-			keys = append(keys, k)
+func MountPodPVName(pod *corev1.Pod) string {
+	name, _ := mountPodPVName(pod)
+	return name
+}
+
+func mountPodPVName(pod *corev1.Pod) (string, bool) {
+	if resolveMountShareMode(pod) == "" {
+		if name := pod.Annotations[common.UniqueId]; name != "" {
+			return name, false
 		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			target := mountPod.Annotations[k]
-			if k != util.GetReferenceKey(target) {
-				continue
+		return pod.Labels[common.PodUniqueIdLabelKey], false
+	}
+	var pv, firstKey string
+	for k, target := range pod.Annotations {
+		if k != util.GetReferenceKey(target) {
+			continue
+		}
+		name := GetPVNameFromTarget(target)
+		if name == "" {
+			continue
+		}
+		if pv != "" && pv != name {
+			// A PVC-specific patch cannot be evaluated against an arbitrary consumer.
+			for _, p := range GlobalConfig.MountPodPatch {
+				if (p.PVCSelector != nil && len(p.MountOptions) > 0) || hasVolumeSubdirTemplate(p.MountOptions) {
+					return "", true
+				}
 			}
-			if pvName := GetPVNameFromTarget(target); pvName != "" {
-				return pvName
-			}
+		}
+		if pv == "" || k < firstKey {
+			pv, firstKey = name, k
 		}
 	}
-	return mountPod.Annotations[common.UniqueId]
+	return pv, false
 }
 
 func MountPodSecretName(mountPod *corev1.Pod) string {
 	return fmt.Sprintf("juicefs-%s-secret", mountPod.Labels[common.PodUniqueIdLabelKey])
 }
+
+var ErrAmbiguousMountPod = errors.New("cannot choose PVC-specific settings for a shared Mount Pod with references to multiple PVs")
 
 // GenSettingAttrWithMountPod generate pod attr with mount pod
 // Return the latest pod attributes following the priorities below:
@@ -706,16 +723,21 @@ func MountPodSecretName(mountPod *corev1.Pod) string {
 // 2. pvc annotations
 // 3. global config
 func GenSettingAttrWithMountPod(ctx context.Context, client *k8sclient.K8sClient, mountPod *corev1.Pod) (*JfsSetting, error) {
-	pvName := MountPodPVName(mountPod)
+	pvName, ambiguous := mountPodPVName(mountPod)
+	if ambiguous {
+		return nil, ErrAmbiguousMountPod
+	}
 	var (
 		pv         *corev1.PersistentVolume
 		pvc        *corev1.PersistentVolumeClaim
 		err        error
 		custSecret *corev1.Secret
 	)
-	pv, err = client.GetPersistentVolume(ctx, pvName)
-	if err != nil {
-		log.Error(err, "Get pv error", "pv", pvName)
+	if pvName != "" {
+		pv, err = client.GetPersistentVolume(ctx, pvName)
+		if err != nil {
+			log.Error(err, "Get pv error", "pv", pvName)
+		}
 	}
 	if pv != nil && pv.Spec.ClaimRef != nil {
 		pvc, err = client.GetPersistentVolumeClaim(ctx, pv.Spec.ClaimRef.Name, pv.Spec.ClaimRef.Namespace)
@@ -756,7 +778,6 @@ func RenewMountPodSetting(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeClai
 	if err = setting.ReNew(mountPod, pvc, pv, custSecret); err != nil {
 		return nil, err
 	}
-	setting.MountShareMode = resolveMountShareMode(mountPod)
 	return setting, nil
 }
 
@@ -780,6 +801,20 @@ func resolveMountShareMode(mountPod *corev1.Pod) string {
 // 3. if no custom secret or pvc/pv, generate settings from mount pod
 func RevertSetting(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeClaim, pv *corev1.PersistentVolume, pvcSecret, custSecret *corev1.Secret) (*JfsSetting, error) {
 	return RevertSettingWithNode(mountPod, pvc, pv, pvcSecret, custSecret, nil)
+}
+
+func VolumeMountOptions(attrs map[string]string, flags []string) []string {
+	if value := attrs["mountOptions"]; value != "" {
+		return append(strings.Split(value, ","), flags...)
+	}
+	return slices.Clone(flags)
+}
+
+func pvMountOptions(pv *corev1.PersistentVolume) []string {
+	if pv.Spec.CSI == nil {
+		return slices.Clone(pv.Spec.MountOptions)
+	}
+	return VolumeMountOptions(pv.Spec.CSI.VolumeAttributes, pv.Spec.MountOptions)
 }
 
 func preserveReadOnlyMountOption(pv *corev1.PersistentVolume, options []string) []string {
@@ -814,7 +849,7 @@ func RevertSettingWithNode(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 		}
 	}
 	// parse settings from pv, pvc and custom pvcSecret
-	if pv != nil && pvc != nil && custSecret != nil {
+	if pv != nil && pv.Spec.CSI != nil && pvc != nil && custSecret != nil {
 		secretsMap := make(map[string]string)
 		for k, v := range custSecret.Data {
 			secretsMap[k] = string(v[:])
@@ -823,7 +858,7 @@ func RevertSettingWithNode(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 			context.TODO(),
 			secretsMap,
 			pv.Spec.CSI.VolumeAttributes,
-			pv.Spec.MountOptions,
+			pvMountOptions(pv),
 			pv.Spec.CSI.VolumeHandle,
 			mountPod.Labels[common.PodUniqueIdLabelKey],
 			mountPod.Annotations[common.JuiceFSUUID],
@@ -866,7 +901,7 @@ func RevertSettingWithNode(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 		attr.Image = mountPod.Spec.Containers[0].Image
 		attr.Resources = mountPod.Spec.Containers[0].Resources
 	}
-	if pv != nil {
+	if pv != nil && pv.Spec.CSI != nil {
 		if v, ok := pv.Spec.CSI.VolumeAttributes["subPath"]; ok && v != "" {
 			subPath = v
 		}
@@ -881,7 +916,7 @@ func RevertSettingWithNode(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 			}
 			attr.Resources = resources
 		}
-		options = preserveReadOnlyMountOption(pv, pv.Spec.MountOptions)
+		options = preserveReadOnlyMountOption(pv, pvMountOptions(pv))
 	}
 	setting := &JfsSetting{
 		IsCe:      IsCEMountPod(mountPod),
@@ -993,7 +1028,7 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 	s.PV = pv
 	s.PVC = pvc
 	if pv != nil {
-		s.Options = preserveReadOnlyMountOption(pv, pv.Spec.MountOptions)
+		s.Options = preserveReadOnlyMountOption(pv, pvMountOptions(pv))
 	}
 	if s.Attr.Labels == nil {
 		s.Attr.Labels = make(map[string]string)
@@ -1002,6 +1037,7 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 		s.Attr.Annotations = make(map[string]string)
 	}
 	if mountPath == "" {
+		s.MountShareMode = resolveMountShareMode(mountPod)
 		var err error
 		mountPath, _, err = util.GetMountPathOfPod(*mountPod)
 		if err != nil {
@@ -1010,11 +1046,30 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 	}
 	// apply config without replace template to calculate hash
 	applyConfigPatch(s, false)
+	if s.volumeScopedMount() {
+		if pv == nil || pv.Spec.CSI == nil {
+			return fmt.Errorf("cannot resolve shared mount subdir without its CSI volume")
+		}
+		for k, ref := range mountPod.Annotations {
+			if k != util.GetReferenceKey(ref) {
+				continue
+			}
+			if name := GetPVNameFromTarget(ref); name != "" && name != pv.Name {
+				return fmt.Errorf("cannot renew volume-specific subdir on a Mount Pod with references to multiple PVs")
+			}
+		}
+		s.VolumeId, s.SubPath = pv.Spec.CSI.VolumeHandle, pv.Spec.CSI.VolumeAttributes["subPath"]
+	}
+	if pv != nil && pv.Spec.CSI != nil {
+		if err := s.CheckRestoredSubdir(pv.Spec.CSI.VolumeAttributes); err != nil {
+			return err
+		}
+	}
 	s.ClientConfPath = DefaultClientConfPath
 	if err := GenCacheDirs(s, nil); err != nil {
 		return err
 	}
-	s.HashVal = GenHashOfSetting(log, *s)
+	s.SetMountPodHash()
 	s.UpgradeUUID = mountPod.Labels[common.PodUpgradeUUIDLabelKey]
 	if mountPod.Labels[common.PodUpgradeUUIDLabelKey] == "" {
 		s.UpgradeUUID = mountPod.Labels[common.PodJuiceHashLabelKey]
@@ -1360,6 +1415,22 @@ func applyPatchResourcePercentages(setting *JfsSetting, patch MountPodPatch, app
 	applyResourcePercentages(&setting.Attr.Resources.Limits, patch.ResourcePercentages.Limits, minLimits, appResources.Limits)
 }
 
+func mergeMountOptions(options, patch []string) []string {
+	merged := append([]string{}, patch...)
+	keys := make(map[string]bool, len(patch))
+	for _, opt := range patch {
+		key, _, _ := strings.Cut(opt, "=")
+		keys[strings.TrimSpace(key)] = true
+	}
+	for _, opt := range options {
+		key, _, _ := strings.Cut(opt, "=")
+		if !keys[strings.TrimSpace(key)] {
+			merged = append(merged, opt)
+		}
+	}
+	return merged
+}
+
 func applyConfigPatch(setting *JfsSetting, replaceTemplate bool) {
 	attr := setting.Attr
 	// overwrite by mountpod patch
@@ -1411,24 +1482,13 @@ func applyConfigPatch(setting *JfsSetting, replaceTemplate bool) {
 	attr.InitContainers = patch.InitContainers
 	attr.CacheDirs = patch.CacheDirs
 
-	newOptions := make([]string, 0)
-	patchOptionsMap := make(map[string]bool)
-	for _, option := range patch.MountOptions {
-		pair := strings.Split(option, "=")
-		patchOptionsMap[strings.TrimSpace(pair[0])] = true
-		if v := processOption(option, setting.Attr.Resources); v != "" {
-			newOptions = append(newOptions, v)
+	options := mergeMountOptions(setting.Options, patch.MountOptions)
+	setting.Options = options[:0]
+	for _, option := range options {
+		if v := processOption(option, attr.Resources); v != "" {
+			setting.Options = append(setting.Options, v)
 		}
 	}
-	for _, option := range setting.Options {
-		pair := strings.Split(option, "=")
-		if _, ok := patchOptionsMap[strings.TrimSpace(pair[0])]; !ok {
-			if v := processOption(option, setting.Attr.Resources); v != "" {
-				newOptions = append(newOptions, v)
-			}
-		}
-	}
-	setting.Options = newOptions
 
 	if delay, ok := attr.Annotations[common.DeleteDelayTimeKey]; ok {
 		if _, err := time.ParseDuration(delay); err != nil {
@@ -1469,61 +1529,100 @@ func GetPVNameFromTarget(target string) string {
 	return pvName[:index]
 }
 
-func GenHashOfSetting(log klog.Logger, setting JfsSetting) string {
+func (s *JfsSetting) volumeScopedMount() bool {
+	return s.MountShareMode != "" && hasVolumeSubdirTemplate(s.Options)
+}
+
+func hasVolumeSubdirTemplate(options []string) bool {
+	for _, option := range options {
+		for part := range strings.SplitSeq(option, ",") {
+			if v, ok := SubdirOption(part); ok && (strings.Contains(v, "${VOLUME_ID}") || strings.Contains(v, "${SUB_PATH}")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func GenHashOfSetting(_ klog.Logger, setting JfsSetting) string {
+	setting.SetMountPodHash()
+	return setting.HashVal
+}
+
+func sortedCopyBy[T any](items []T, key func(*T) string) []T {
+	items = slices.Clone(items)
+	util.SortBy(items, func(i, j int) bool { return key(&items[i]) < key(&items[j]) })
+	return items
+}
+
+func (s *JfsSetting) SetMountPodHash() {
+	s.Options = slices.Clone(s.Options)
+	slices.Sort(s.Options)
+	s.HostPath = slices.Clone(s.HostPath)
+	slices.Sort(s.HostPath)
+	s.CacheDirs = slices.Clone(s.CacheDirs)
+	slices.Sort(s.CacheDirs)
+	s.CachePVCs = sortedCopyBy(s.CachePVCs, func(v *CachePVC) string { return v.PVCName })
+
+	if s.Attr != nil {
+		attr := *s.Attr
+		attr.Env = sortedCopyBy(attr.Env, func(v *corev1.EnvVar) string { return v.Name })
+		attr.CacheDirs = sortedCopyBy(attr.CacheDirs, func(v *MountPatchCacheDir) string { return v.Name })
+		attr.VolumeDevices = sortedCopyBy(attr.VolumeDevices, func(v *corev1.VolumeDevice) string { return v.Name })
+		attr.Volumes = sortedCopyBy(attr.Volumes, func(v *corev1.Volume) string { return v.Name })
+		attr.VolumeMounts = sortedCopyBy(attr.VolumeMounts, func(v *corev1.VolumeMount) string { return v.Name })
+		attr.Tolerations = sortedCopyBy(attr.Tolerations, func(v *corev1.Toleration) string { return v.Key })
+		attr.ImagePullSecrets = sortedCopyBy(attr.ImagePullSecrets, func(v *corev1.LocalObjectReference) string { return v.Name })
+		attr.HostAliases = sortedCopyBy(attr.HostAliases, func(v *corev1.HostAlias) string { return v.IP })
+		attr.InitContainers = sortedCopyBy(attr.InitContainers, func(v *corev1.Container) string { return v.Name })
+		s.Attr = &attr
+	}
+
+	setting := *s
 	// target path should not affect hash val
 	setting.TargetPath = ""
-	setting.VolumeId = ""
-	setting.SubPath = ""
+	if !setting.volumeScopedMount() {
+		setting.VolumeId = ""
+		setting.SubPath = ""
+	}
 	setting.InitConfig = ""
 	// in Publish, setting hash is calculated before mountPath is set correctly. Set it as the same as Publish
 	setting.MountPath = filepath.Join(PodMountBase, setting.UniqueId)
-	s := &setting
-	util.SortBy(s.Options, func(i, j int) bool {
-		return strings.Compare(s.Options[i], s.Options[j]) < 0
-	})
-	util.SortBy(s.HostPath, func(i, j int) bool {
-		return strings.Compare(s.HostPath[i], s.HostPath[j]) < 0
-	})
-	util.SortBy(s.CacheDirs, func(i, j int) bool {
-		return strings.Compare(s.CacheDirs[i], s.CacheDirs[j]) < 0
-	})
-	util.SortBy(s.CachePVCs, func(i, j int) bool {
-		return strings.Compare(s.CachePVCs[i].PVCName, s.CachePVCs[j].PVCName) < 0
-	})
-
-	if s.Attr != nil {
-		util.SortBy(s.Attr.Env, func(i, j int) bool {
-			return strings.Compare(s.Attr.Env[i].Name, s.Attr.Env[j].Name) < 0
-		})
-		util.SortBy(s.Attr.CacheDirs, func(i, j int) bool {
-			return strings.Compare(s.Attr.CacheDirs[i].Name, s.Attr.CacheDirs[j].Name) < 0
-		})
-		util.SortBy(s.Attr.VolumeDevices, func(i, j int) bool {
-			return strings.Compare(s.Attr.VolumeDevices[i].Name, s.Attr.VolumeDevices[j].Name) < 0
-		})
-		util.SortBy(s.Attr.Volumes, func(i, j int) bool {
-			return strings.Compare(s.Attr.Volumes[i].Name, s.Attr.Volumes[j].Name) < 0
-		})
-		util.SortBy(s.Attr.VolumeMounts, func(i, j int) bool {
-			return strings.Compare(s.Attr.VolumeMounts[i].Name, s.Attr.VolumeMounts[j].Name) < 0
-		})
-		util.SortBy(s.Attr.Tolerations, func(i, j int) bool {
-			return strings.Compare(s.Attr.Tolerations[i].Key, s.Attr.Tolerations[j].Key) < 0
-		})
-		util.SortBy(s.Attr.ImagePullSecrets, func(i, j int) bool {
-			return strings.Compare(s.Attr.ImagePullSecrets[i].Name, s.Attr.ImagePullSecrets[j].Name) < 0
-		})
-		util.SortBy(s.Attr.HostAliases, func(i, j int) bool {
-			return strings.Compare(s.Attr.HostAliases[i].IP, s.Attr.HostAliases[j].IP) < 0
-		})
-		util.SortBy(s.Attr.InitContainers, func(i, j int) bool {
-			return strings.Compare(s.Attr.InitContainers[i].Name, s.Attr.InitContainers[j].Name) < 0
-		})
-	}
-
 	settingStr, _ := json.Marshal(setting)
 	h := sha256.New()
 	h.Write(settingStr)
-	val := hex.EncodeToString(h.Sum(nil))[:63]
-	return val
+	s.HashVal = hex.EncodeToString(h.Sum(nil))[:63]
+}
+
+func (s *JfsSetting) effectiveSubdir() string {
+	var root string
+	for _, opt := range strings.Split(ReplaceMountPodTemplate(strings.Join(s.Options, ","), *s), ",") {
+		if v, ok := SubdirOption(opt); ok {
+			root = path.Join("/", v)
+		}
+	}
+	return root
+}
+
+func (s *JfsSetting) QuotaPath() string {
+	return path.Join(s.effectiveSubdir(), s.SubPath)
+}
+
+func (s *JfsSetting) CheckRestoredSubdir(attrs map[string]string) error {
+	saved := attrs[common.RestoredSubdirKey]
+	if saved == "" {
+		return nil
+	}
+	root, err := s.uniqueSubdir(s.Options, len(s.Options))
+	if err != nil {
+		return err
+	}
+	if root != saved {
+		return fmt.Errorf("mount subdir differs from the restored volume directory")
+	}
+	return nil
+}
+
+func (s *JfsSetting) SameFilesystem(other *JfsSetting) bool {
+	return s.IsCe == other.IsCe && s.UUID != "" && s.UUID == other.UUID && (s.IsCe || s.Envs["BASE_URL"] == other.Envs["BASE_URL"])
 }
