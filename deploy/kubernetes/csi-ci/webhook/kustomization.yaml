@@ -48,6 +48,32 @@ patches:
     version: v1
     kind: ClusterRole
     name: juicefs-csi-external-node-service-role
+- patch: |-
+    $patch: delete
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: juicefs-csi-node-service-binding
+      namespace: kube-system
+  target:
+    group: rbac.authorization.k8s.io
+    version: v1
+    kind: RoleBinding
+    name: juicefs-csi-node-service-binding
+    namespace: kube-system
+- patch: |-
+    $patch: delete
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: juicefs-csi-node-service-role
+      namespace: kube-system
+  target:
+    group: rbac.authorization.k8s.io
+    version: v1
+    kind: Role
+    name: juicefs-csi-node-service-role
+    namespace: kube-system
 - path: rbac.yaml
   target:
     group: rbac.authorization.k8s.io

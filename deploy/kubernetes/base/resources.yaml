@@ -31,25 +31,16 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "update", "patch"]
   - apiGroups: [""]
-    resources: ["pods", "pods/log"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["get", "create", "update", "patch", "delete", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["endpoints"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
-    resources: ["daemonsets"]
+    resources: ["daemonsets", "replicasets"]
     verbs: ["get", "list"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["get", "watch", "list", "delete", "update", "create"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "watch", "list", "delete", "update", "create"]
 ---
 kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
@@ -62,6 +53,49 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: juicefs-external-provisioner-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: juicefs-csi-controller-role
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "update", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "watch", "list", "delete", "update", "create"]
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "watch", "list", "delete", "update", "create"]
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: juicefs-csi-controller-binding
+  namespace: kube-system
+subjects:
+  - kind: ServiceAccount
+    name: juicefs-csi-controller-sa
+    namespace: kube-system
+roleRef:
+  kind: Role
+  name: juicefs-csi-controller-role
   apiGroup: rbac.authorization.k8s.io
 
 ---
@@ -117,6 +151,69 @@ rules:
     verbs:
       - get
       - list
+      - watch
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes/proxy
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumes
+      - persistentvolumeclaims
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - storage.k8s.io
+    resources:
+      - storageclasses
+    verbs:
+      - get
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: juicefs-csi-node-service-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: juicefs-csi-external-node-service-role
+subjects:
+  - kind: ServiceAccount
+    name: juicefs-csi-node-sa
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: juicefs-csi-node-service-role
+  namespace: kube-system
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
       - create
       - update
       - delete
@@ -131,15 +228,21 @@ rules:
   - apiGroups:
       - ""
     resources:
+      - pods/exec
+    verbs:
+      - create
+  - apiGroups:
+      - ""
+    resources:
       - secrets
     verbs:
       - get
       - create
       - update
-      - delete
       - patch
+      - delete
   - apiGroups:
-      - "batch"
+      - batch
     resources:
       - jobs
     verbs:
@@ -151,44 +254,10 @@ rules:
   - apiGroups:
       - ""
     resources:
-      - nodes
-    verbs:
-      - get
-      - list
-  - apiGroups:
-      - ""
-    resources:
-      - nodes/proxy
-    verbs:
-      - "*"
-  - apiGroups:
-      - ""
-    resources:
-      - persistentvolumes
-      - persistentvolumeclaims
-    verbs:
-      - get
-      - list
-  - apiGroups:
-      - ""
-    resources:
-      - pods/exec
-    verbs:
-      - create
-  - apiGroups:
-      - ""
-    resources:
       - events
     verbs:
       - create
       - get
-  - apiGroups:
-      - storage.k8s.io
-    resources:
-      - storageclasses
-    verbs:
-      - get
-      - watch
   - apiGroups:
       - ""
     resources:
@@ -196,21 +265,16 @@ rules:
     verbs:
       - get
       - update
-  - apiGroups:
-      - ""
-    resources:
-      - nodes
-    verbs:
-      - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
   name: juicefs-csi-node-service-binding
+  namespace: kube-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: juicefs-csi-external-node-service-role
+  kind: Role
+  name: juicefs-csi-node-service-role
 subjects:
   - kind: ServiceAccount
     name: juicefs-csi-node-sa
@@ -256,6 +320,7 @@ rules:
       - list
       - watch
       - update
+      - patch
   - apiGroups:
       - storage.k8s.io
     resources:
@@ -306,12 +371,6 @@ rules:
   - apiGroups:
       - ""
     resources:
-      - nodes/proxy
-    verbs:
-      - "*"
-  - apiGroups:
-      - ""
-    resources:
       - persistentvolumes
     verbs:
       - get
@@ -357,6 +416,7 @@ rules:
     - pods/exec
     verbs:
     - create
+    - get
   - apiGroups:
     - ""
     resources:
@@ -377,6 +437,7 @@ rules:
     - watch
     - create
     - update
+    - patch
     - delete
   - apiGroups:
     - juicefs.io
@@ -398,6 +459,33 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: juicefs-csi-dashboard-role
+subjects:
+  - kind: ServiceAccount
+    name: juicefs-csi-dashboard-sa
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: juicefs-csi-dashboard-upgrade
+  namespace: kube-system
+rules:
+  - apiGroups:
+      - batch
+    resources:
+      - jobs/finalizers
+    verbs:
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: juicefs-csi-dashboard-upgrade
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: juicefs-csi-dashboard-upgrade
 subjects:
   - kind: ServiceAccount
     name: juicefs-csi-dashboard-sa
