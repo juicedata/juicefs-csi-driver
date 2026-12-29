@@ -40,6 +40,19 @@ REGIONS=(
 #    registry.cn-huhehaote.aliyuncs.com
 )
 
+if [[ "$image_input" == "--list-regions" ]]; then
+  jq -cn --args '$ARGS.positional' "${REGIONS[@]}"
+  exit 0
+fi
+
+if [[ -n "$ACR_REGION" ]]; then
+  if ! printf '%s\n' "${REGIONS[@]}" | grep -Fxq -- "$ACR_REGION"; then
+    echo "Unknown ACR region: $ACR_REGION" >&2
+    exit 1
+  fi
+  REGIONS=("$ACR_REGION")
+fi
+
 sync_image() {
   local registryName=$1
   local image=$2
