@@ -50,8 +50,8 @@ func KeysCompatible(secrets map[string]string) {
 	}
 }
 
-// args: the real args running in csi
-// cmdArgs: the args in mount pod which using stripped value with env
+// args: raw argv running directly in csi (no shell escaping)
+// cmdArgs: shell-escaped args in mount pod which use stripped values with env
 func GenAuthCmd(secrets map[string]string, setting *JfsSetting) (args []string, cmdArgs []string, err error) {
 	if secrets == nil {
 		return nil, nil, status.Errorf(codes.InvalidArgument, "Nil secrets")
@@ -61,7 +61,7 @@ func GenAuthCmd(secrets map[string]string, setting *JfsSetting) (args []string, 
 		return nil, nil, status.Errorf(codes.InvalidArgument, "Empty name")
 	}
 
-	args = []string{"auth", security.EscapeBashStr(secrets["name"])}             // the real args running in csi
+	args = []string{"auth", secrets["name"]}                                     // the real args running in csi
 	cmdArgs = []string{CliPath, "auth", security.EscapeBashStr(secrets["name"])} // the args in mount pod which using stripped value with env
 
 	KeysCompatible(secrets)
@@ -85,9 +85,8 @@ func GenAuthCmd(secrets map[string]string, setting *JfsSetting) (args []string, 
 	}
 	for _, k := range keys {
 		if secrets[k] != "" {
-			v := security.EscapeBashStr(secrets[k])
-			cmdArgs = append(cmdArgs, fmt.Sprintf("--%s=%s", k, v))
-			args = append(args, fmt.Sprintf("--%s=%s", k, v))
+			cmdArgs = append(cmdArgs, fmt.Sprintf("--%s=%s", k, security.EscapeBashStr(secrets[k])))
+			args = append(args, fmt.Sprintf("--%s=%s", k, secrets[k]))
 		}
 	}
 	for _, k := range keysStripped {
@@ -97,7 +96,7 @@ func GenAuthCmd(secrets map[string]string, setting *JfsSetting) (args []string, 
 				argKey = v
 			}
 			cmdArgs = append(cmdArgs, fmt.Sprintf("--%s=${%s}", k, argKey))
-			args = append(args, fmt.Sprintf("--%s=%s", k, security.EscapeBashStr(secrets[k])))
+			args = append(args, fmt.Sprintf("--%s=%s", k, secrets[k]))
 		}
 	}
 	if v, ok := os.LookupEnv("JFS_NO_UPDATE_CONFIG"); ok && v == "enabled" {
@@ -136,6 +135,8 @@ func GenAuthCmd(secrets map[string]string, setting *JfsSetting) (args []string, 
 	return
 }
 
+// args: raw argv running directly in csi (no shell escaping)
+// cmdArgs: shell-escaped args in mount pod which use stripped values with env
 func GenFormatCmd(secrets map[string]string, noUpdate bool, setting *JfsSetting) (args []string, cmdArgs []string, err error) {
 	if secrets == nil {
 		return nil, nil, status.Errorf(codes.InvalidArgument, "Nil secrets")
@@ -169,19 +170,18 @@ func GenFormatCmd(secrets map[string]string, noUpdate bool, setting *JfsSetting)
 	keysStripped := map[string]string{"secret-key": "secretkey"}
 	for _, k := range keys {
 		if secrets[k] != "" {
-			v := security.EscapeBashStr(secrets[k])
-			cmdArgs = append(cmdArgs, fmt.Sprintf("--%s=%s", k, v))
-			args = append(args, fmt.Sprintf("--%s=%s", k, v))
+			cmdArgs = append(cmdArgs, fmt.Sprintf("--%s=%s", k, security.EscapeBashStr(secrets[k])))
+			args = append(args, fmt.Sprintf("--%s=%s", k, secrets[k]))
 		}
 	}
 	for k, v := range keysStripped {
 		if secrets[k] != "" {
 			cmdArgs = append(cmdArgs, fmt.Sprintf("--%s=${%s}", k, v))
-			args = append(args, fmt.Sprintf("--%s=%s", k, security.EscapeBashStr(secrets[k])))
+			args = append(args, fmt.Sprintf("--%s=%s", k, secrets[k]))
 		}
 	}
-	cmdArgs = append(cmdArgs, "${metaurl}", secrets["name"])
-	args = append(args, security.EscapeBashStr(secrets["metaurl"]), security.EscapeBashStr(secrets["name"]))
+	cmdArgs = append(cmdArgs, "${metaurl}", security.EscapeBashStr(secrets["name"]))
+	args = append(args, secrets["metaurl"], secrets["name"])
 
 	if setting.FormatOptions != "" {
 		options, err := setting.ParseFormatOptions()

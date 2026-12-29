@@ -1064,12 +1064,13 @@ func (s *JfsSetting) ParseFormatOptions() ([][]string, error) {
 	return parsedFormatOptions, nil
 }
 
+// RepresentFormatOptions formats options for direct exec (without shell escaping).
 func (s *JfsSetting) RepresentFormatOptions(parsedOptions [][]string) []string {
-	options := make([]string, 0)
+	options := make([]string, 0, len(parsedOptions))
 	for _, pair := range parsedOptions {
-		option := security.EscapeBashStr(pair[0])
+		option := pair[0]
 		if pair[1] != "" {
-			option = fmt.Sprintf("%s=%s", option, security.EscapeBashStr(pair[1]))
+			option = fmt.Sprintf("%s=%s", option, pair[1])
 		}
 		options = append(options, "--"+option)
 	}

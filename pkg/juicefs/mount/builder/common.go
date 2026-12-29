@@ -216,7 +216,7 @@ func (r *BaseBuilder) genMountCommand() string {
 		mountArgs = append(mountArgs, "-o", security.EscapeBashStr(strings.Join(mountOptions, ",")))
 		cmd = strings.Join(mountArgs, " ")
 	}
-	return util.QuoteForShell(cmd)
+	return cmd
 }
 
 // genInitCommand generates init command
@@ -229,14 +229,16 @@ func (r *BaseBuilder) genInitCommand() string {
 	}
 	if r.jfsSetting.InitConfig != "" {
 		confPath := filepath.Join(config.ROConfPath, r.jfsSetting.Name+".conf")
-		args := []string{"cp", confPath, r.jfsSetting.ClientConfPath}
+		args := []string{"cp", security.EscapeBashStr(confPath), security.EscapeBashStr(r.jfsSetting.ClientConfPath)}
 		formatCmd = strings.Join(args, " ")
 	}
 
 	if !r.jfsSetting.IsCe {
 		for _, v := range r.jfsSetting.Configs {
 			if strings.Contains(v, "/root/.acl") {
-				aclCmd := fmt.Sprintf("ln -sf %s /etc/group && ln -sf %s /etc/passwd", filepath.Join(v, "group"), filepath.Join(v, "passwd"))
+				aclCmd := fmt.Sprintf("ln -sf %s /etc/group && ln -sf %s /etc/passwd",
+					security.EscapeBashStr(filepath.Join(v, "group")),
+					security.EscapeBashStr(filepath.Join(v, "passwd")))
 				formatCmd += " && " + aclCmd
 				break
 			}
@@ -284,7 +286,7 @@ func (r *BaseBuilder) getJobCommand(mountOptions []string) string {
 		args = append(args, "-o", security.EscapeBashStr(strings.Join(options, ",")))
 		cmd = strings.Join(args, " ")
 	}
-	return util.QuoteForShell(cmd)
+	return cmd
 }
 
 // genMetricsPort generates metrics port

@@ -88,7 +88,7 @@ func (r *ContainerBuilder) NewMountSidecar() *corev1.Pod {
 	}
 	pod.Spec.Containers[0].Lifecycle.PostStart = &corev1.LifecycleHandler{
 		Exec: &corev1.ExecAction{Command: []string{"bash", "-c",
-			fmt.Sprintf("time subpath=%s name=%s capacity=%s community=%s quotaPath=%s %s '%s' >> /proc/1/fd/1",
+			fmt.Sprintf("time subpath=%s name=%s capacity=%s community=%s quotaPath=%s %s %s >> /proc/1/fd/1",
 				security.EscapeBashStr(subpath),
 				security.EscapeBashStr(name),
 				capacity,

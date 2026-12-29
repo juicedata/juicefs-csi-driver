@@ -802,7 +802,7 @@ func (j *juicefs) SetQuota(ctx context.Context, secrets map[string]string, jfsSe
 
 	var args, cmdArgs []string
 	if jfsSetting.IsCe {
-		args = []string{"quota", "set", fmt.Sprintf("'%s'", secrets["metaurl"]), "--path", quotaPath, "--capacity", strconv.FormatInt(cap, 10)}
+		args = []string{"quota", "set", secrets["metaurl"], "--path", quotaPath, "--capacity", strconv.FormatInt(cap, 10)}
 		cmdArgs = []string{config.CeCliPath, "quota", "set", "${metaurl}", "--path", quotaPath, "--capacity", strconv.FormatInt(cap, 10)}
 		if util.SupportQuotaPathCreate(true, config.BuiltinCeVersion) {
 			args = append(args, "--create")
@@ -817,32 +817,27 @@ func (j *juicefs) SetQuota(ctx context.Context, secrets map[string]string, jfsSe
 		}
 	}
 	log.Info("quota cmd", "command", strings.Join(cmdArgs, " "))
-	cmdCtx, cmdCancel := context.WithTimeout(ctx, 10*defaultCheckTimeout)
-	defer cmdCancel()
 	envs := syscall.Environ()
 	for key, val := range jfsSetting.Envs {
 		envs = append(envs, fmt.Sprintf("%s=%s", key, val))
 	}
 	var err error
+	execCtx := ctx
+	cliPath := config.CeCliPath
 	if !jfsSetting.IsCe {
+		var cmdCancel context.CancelFunc
+		execCtx, cmdCancel = context.WithTimeout(ctx, 10*defaultCheckTimeout)
+		defer cmdCancel()
+		cliPath = config.CliPath
 		var authRes string
 		authRes, err = j.AuthFs(ctx, secrets, jfsSetting, true)
 		if err != nil {
 			return errors.Wrap(err, authRes)
 		}
-		cmdStr := fmt.Sprintf("umask 000; %s %s", config.CliPath, strings.Join(args, " "))
-		quotaCmd := j.Exec.CommandContext(cmdCtx, "sh", "-c", cmdStr)
-		quotaCmd.SetEnv(envs)
-		res, err := quotaCmd.CombinedOutput()
-
-		if err == nil {
-			log.Info("quota set success", "output", string(res))
-		}
-		return wrapSetQuotaErr(string(res), err)
 	}
 
-	cmdStr := fmt.Sprintf("umask 000; %s %s", config.CeCliPath, strings.Join(args, " "))
-	quotaCmd := j.Exec.CommandContext(ctx, "sh", "-c", cmdStr)
+	shArgs := append([]string{"-c", `umask 000; exec "$@"`, "--", cliPath}, args...)
+	quotaCmd := j.Exec.CommandContext(execCtx, "sh", shArgs...)
 	quotaCmd.SetEnv(envs)
 	res, err := quotaCmd.CombinedOutput()
 	if err == nil {
@@ -951,8 +946,7 @@ func (j *juicefs) ceFormat(ctx context.Context, secrets map[string]string, noUpd
 	cmdCtx, cmdCancel := context.WithTimeout(ctx, 8*defaultCheckTimeout)
 	defer cmdCancel()
 
-	shArgs := append([]string{config.CeCliPath}, args...)
-	formatCmd := j.Exec.CommandContext(cmdCtx, "/bin/bash", "-c", strings.Join(shArgs, " "))
+	formatCmd := j.Exec.CommandContext(cmdCtx, config.CeCliPath, args...)
 	envs := syscall.Environ()
 	for key, val := range setting.Envs {
 		envs = append(envs, fmt.Sprintf("%s=%s", key, val))

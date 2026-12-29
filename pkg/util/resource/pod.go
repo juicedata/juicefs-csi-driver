@@ -38,6 +38,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util/security"
 )
 
 func IsPodReady(pod *corev1.Pod) bool {
@@ -472,19 +473,17 @@ func MergeMountOptions(pod *corev1.Pod, jfsSetting *config.JfsSetting) {
 	}
 	newOpts = append(newOpts, jfsSetting.Options...)
 
-	if len(pod.Spec.Containers[0].Command) < 3 {
+	if len(pod.Spec.Containers) == 0 || len(pod.Spec.Containers[0].Command) < 3 {
 		return
 	}
-	command := strings.Split(pod.Spec.Containers[0].Command[2], "\n")
-	mountCmds := strings.Fields(command[len(command)-1])
-
-	// not valid cmd
-	if len(mountCmds) < 3 || mountCmds[len(mountCmds)-2] != "-o" {
+	lines := strings.Split(pod.Spec.Containers[0].Command[2], "\n")
+	lastLine := lines[len(lines)-1]
+	idx := strings.Index(lastLine, " -o ")
+	if idx < 0 {
 		return
 	}
-	mountCmds[len(mountCmds)-1] = strings.Join(newOpts, ",")
-	command[len(command)-1] = strings.Join(mountCmds, " ")
-	pod.Spec.Containers[0].Command[2] = strings.Join(command, "\n")
+	lines[len(lines)-1] = lastLine[:idx+4] + security.EscapeBashStr(strings.Join(newOpts, ","))
+	pod.Spec.Containers[0].Command[2] = strings.Join(lines, "\n")
 }
 
 // MergeVolumes merges the cache volumes and volume mounts specified in the JfsSetting
