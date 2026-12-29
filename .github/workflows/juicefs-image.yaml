@@ -35,9 +35,14 @@ jobs:
         id: ce
         env:
           REQUESTED_VERSION: ${{ inputs.ce_juicefs_build_version }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          latest=$(curl -fsSL https://api.github.com/repos/juicedata/juicefs/releases/latest | jq -er '.tag_name | select(length > 0)')
+          auth_header=()
+          if [[ -n "${GH_TOKEN:-}" ]]; then
+            auth_header=(-H "Authorization: Bearer $GH_TOKEN")
+          fi
+          latest=$(curl -fsSL -H "Accept: application/vnd.github+json" "${auth_header[@]}" https://api.github.com/repos/juicedata/juicefs/releases/latest | jq -er '.tag_name | select(length > 0)')
           version=${REQUESTED_VERSION:-$latest}
           if [[ -z "$REQUESTED_VERSION" ]] && docker pull "juicedata/mount:ce-$version"; then
             echo "juicedata/mount:ce-$version already exists"
@@ -51,15 +56,11 @@ jobs:
           fi
           regions=$(.github/scripts/sync.sh --list-regions)
           echo "regions=$regions" >> "$GITHUB_OUTPUT"
-      - name: Build and Push juicefs latest image
-        if: steps.ce.outputs.publish_latest == 'true'
-        env:
-          CEVERSION: latest
-          CEJUICEFS_VERSION: ${{ steps.ce.outputs.version }}
-        run: make -C docker ce-image
       - name: Set up QEMU
+        if: steps.ce.outputs.version != ''
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
+        if: steps.ce.outputs.version != ''
         uses: docker/setup-buildx-action@v3
       - name: Build juicefs image
         if: steps.ce.outputs.version != ''
@@ -73,6 +74,12 @@ jobs:
           else
             make -C docker ce-image-buildx
           fi
+      - name: Build and Push juicefs latest image
+        if: steps.ce.outputs.publish_latest == 'true'
+        env:
+          CEVERSION: latest
+          CEJUICEFS_VERSION: ${{ steps.ce.outputs.version }}
+        run: make -C docker ce-image
       - name: Setup upterm session
         if: ${{ failure() }}
         timeout-minutes: 60
