@@ -56,6 +56,12 @@ jobs:
           fi
           regions=$(.github/scripts/sync.sh --list-regions)
           echo "regions=$regions" >> "$GITHUB_OUTPUT"
+      - name: Build and Push juicefs latest image
+        if: steps.ce.outputs.publish_latest == 'true'
+        env:
+          CEVERSION: latest
+          CEJUICEFS_VERSION: ${{ steps.ce.outputs.version }}
+        run: make -C docker ce-image
       - name: Set up QEMU
         if: steps.ce.outputs.version != ''
         uses: docker/setup-qemu-action@v3
@@ -74,12 +80,6 @@ jobs:
           else
             make -C docker ce-image-buildx
           fi
-      - name: Build and Push juicefs latest image
-        if: steps.ce.outputs.publish_latest == 'true'
-        env:
-          CEVERSION: latest
-          CEJUICEFS_VERSION: ${{ steps.ce.outputs.version }}
-        run: make -C docker ce-image
       - name: Setup upterm session
         if: ${{ failure() }}
         timeout-minutes: 60
