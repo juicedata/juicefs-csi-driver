@@ -28,13 +28,13 @@ func TestEscapeBashStr(t *testing.T) {
 		{"abc", "abc"},
 		{"test-volume", "test-volume"},
 		{"http://minio.kube-system:9000/minio/dynamic-ce", "http://minio.kube-system:9000/minio/dynamic-ce"},
-		{"$(cat /proc/self/status | grep CapEff > /test.txt)", "$'$(cat /proc/self/status | grep CapEff > /test.txt)'"},
-		{"hel`cat /proc/self/status`lo", "$'hel`cat /proc/self/status`lo'"},
-		{`'h'el$(cat /proc/self/status)lo`, `$'\'h\'el$(cat /proc/self/status)lo'`},
-		{`\'h\'el$(cat /proc/self/status)lo`, `$'\\\'h\\\'el$(cat /proc/self/status)lo'`},
-		{`$'h'el$(cat /proc/self/status)lo`, `$'$\'h\'el$(cat /proc/self/status)lo'`},
-		{`hel\$(cat /proc/self/status)lo`, `$'hel\\$(cat /proc/self/status)lo'`},
-		{`hel\\$(cat /proc/self/status)lo`, `$'hel\\\\$(cat /proc/self/status)lo'`},
+		{"$(cat /proc/self/status | grep CapEff > /test.txt)", "'$(cat /proc/self/status | grep CapEff > /test.txt)'"},
+		{"hel`cat /proc/self/status`lo", "'hel`cat /proc/self/status`lo'"},
+		{`'h'el$(cat /proc/self/status)lo`, `''\''h'\''el$(cat /proc/self/status)lo'`},
+		{`\'h\'el$(cat /proc/self/status)lo`, `'\'\''h\'\''el$(cat /proc/self/status)lo'`},
+		{`$'h'el$(cat /proc/self/status)lo`, `'$'\''h'\''el$(cat /proc/self/status)lo'`},
+		{`hel\$(cat /proc/self/status)lo`, `'hel\$(cat /proc/self/status)lo'`},
+		{`hel\\$(cat /proc/self/status)lo`, `'hel\\$(cat /proc/self/status)lo'`},
 	}
 	for _, c := range cases {
 		escaped := EscapeBashStr(c[0])
