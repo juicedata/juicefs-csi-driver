@@ -877,7 +877,7 @@ func getMountOptions(cmd []string) []string {
 	if idx < 0 {
 		return nil
 	}
-	opts := security.UnescapeBashStr(strings.TrimSpace(lastLine[idx+4:]))
+	opts := security.UnescapeBashStr(security.UnescapeKubeEnv(strings.TrimSpace(lastLine[idx+4:])))
 	if opts == "" {
 		return nil
 	}

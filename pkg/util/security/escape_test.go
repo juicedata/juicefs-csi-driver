@@ -51,3 +51,30 @@ func TestEscapeBashStr(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapeKubeEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"plain", "exec /sbin/mount.juicefs myfs /jfs/pv-1 -o foreground", "exec /sbin/mount.juicefs myfs /jfs/pv-1 -o foreground"},
+		{"shell-env-placeholder", "exec /bin/mount.juicefs ${metaurl} /jfs/pv-1 -o metrics=0.0.0.0:9567", "exec /bin/mount.juicefs ${metaurl} /jfs/pv-1 -o metrics=0.0.0.0:9567"},
+		{"kube-var-expansion", "cp '/etc/juicefs/a$(X).conf' /root/.juicefs", "cp '/etc/juicefs/a$$(X).conf' /root/.juicefs"},
+		{"double-dollar-var", "'subdir=/$$(X)'", "'subdir=/$$$$(X)'"},
+		{"mixed-shell-and-kube", "exec /bin/mount.juicefs ${metaurl} /jfs/pv-1 -o 'subdir=/$(X),metrics=0.0.0.0:9567'", "exec /bin/mount.juicefs ${metaurl} /jfs/pv-1 -o 'subdir=/$$(X),metrics=0.0.0.0:9567'"},
+		{"dollar-before-brace", "'$${foo}'", "'$$${foo}'"},
+		{"trailing-dollar", "'abc$'", "'abc$$'"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := EscapeKubeEnv(c.in)
+			if got != c.want {
+				t.Fatalf("EscapeKubeEnv(%q) = %q, want %q", c.in, got, c.want)
+			}
+			if roundTrip := UnescapeKubeEnv(got); roundTrip != c.in {
+				t.Fatalf("UnescapeKubeEnv(%q) = %q, want %q", got, roundTrip, c.in)
+			}
+		})
+	}
+}

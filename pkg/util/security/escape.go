@@ -57,6 +57,34 @@ func UnescapeBashStr(s string) string {
 	return s
 }
 
+// EscapeKubeEnv escapes literal dollar signs in a Kubernetes Container.Command
+// script so kubelet does not perform $(VAR) expansion before invoking sh.
+// Shell variable placeholders using ${...} are preserved untouched.
+func EscapeKubeEnv(s string) string {
+	if !strings.ContainsRune(s, '$') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i := 0; i < len(s); i++ {
+		if s[i] == '$' && (i+1 >= len(s) || s[i+1] != '{') {
+			b.WriteString("$$")
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// UnescapeKubeEnv reverses EscapeKubeEnv on an argument read back from a
+// Kubernetes Container.Command string.
+func UnescapeKubeEnv(s string) string {
+	if !strings.Contains(s, "$$") {
+		return s
+	}
+	return strings.ReplaceAll(s, "$$", "$")
+}
+
 func isSafeShellWord(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]

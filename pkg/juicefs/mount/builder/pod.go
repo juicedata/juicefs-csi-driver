@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,13 +51,7 @@ func (r *PodBuilder) NewMountPod(podName string) (*corev1.Pod, error) {
 	pod.Spec.RestartPolicy = corev1.RestartPolicyOnFailure
 
 	pod.Name = podName
-	mountCmd := r.genMountCommand()
-	cmd := mountCmd
-	initCmd := r.genInitCommand()
-	if initCmd != "" {
-		cmd = strings.Join([]string{initCmd, mountCmd}, "\n")
-	}
-	pod.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
+	pod.Spec.Containers[0].Command = r.genShellCommand(r.genInitCommand(), r.genMountCommand())
 	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{
 		Name:  "JFS_FOREGROUND",
 		Value: "1",

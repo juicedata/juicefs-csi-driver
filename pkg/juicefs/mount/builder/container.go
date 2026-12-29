@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -99,13 +98,7 @@ func (r *ContainerBuilder) NewMountSidecar() *corev1.Pod {
 			)}},
 	}
 
-	mountCmd := r.genMountCommand()
-	cmd := mountCmd
-	initCmd := r.genInitCommand()
-	if initCmd != "" {
-		cmd = strings.Join([]string{initCmd, mountCmd}, "\n")
-	}
-	pod.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
+	pod.Spec.Containers[0].Command = r.genShellCommand(r.genInitCommand(), r.genMountCommand())
 	return pod
 }
 

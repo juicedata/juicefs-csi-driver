@@ -219,6 +219,18 @@ func (r *BaseBuilder) genMountCommand() string {
 	return cmd
 }
 
+// genShellCommand joins non-empty shell commands with newlines and escapes
+// literal dollar signs for Kubernetes Container.Command $(VAR) expansion.
+func (r *BaseBuilder) genShellCommand(cmds ...string) []string {
+	nonEmpty := make([]string, 0, len(cmds))
+	for _, c := range cmds {
+		if c != "" {
+			nonEmpty = append(nonEmpty, c)
+		}
+	}
+	return []string{"sh", "-c", security.EscapeKubeEnv(strings.Join(nonEmpty, "\n"))}
+}
+
 // genInitCommand generates init command
 func (r *BaseBuilder) genInitCommand() string {
 	formatCmd := r.jfsSetting.FormatCmd
