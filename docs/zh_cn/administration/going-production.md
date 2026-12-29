@@ -483,6 +483,20 @@ authorization:
                   exit 0
     ```
 
+  * 为 Mount Pod 添加 `juicefs-flush-staging: "true"` 注解，让 CSI Node 保留挂载点，直到 JuiceFS 客户端上传完写缓存：
+
+    * 使用该 Mount Pod 的最后一个应用 Pod 退出时，CSI Node 会等到挂载点下 `.stats` 文件中的 `juicefs_staging_blocks` 为 0，才卸载并删除 Mount Pod。在此之前，该应用 Pod 的卷卸载会失败并由 kubelet 重试，因此应用 Pod 会停留在 Terminating 状态，`kubectl drain` 也会等待它；
+    * 如果 CSI Node 无法读取该数值（比如挂载点已不存在），会继续等待；
+    * CSI Node 开始等待时会在 Mount Pod 上创建事件，此后每 10 分钟创建一次警告事件。如需放弃等待、直接卸载，删除 Mount Pod 上的该注解即可；
+    * Mount Pod 自身被删除时，CSI Node 会保留其挂载点直到容器退出，以便上方示范的 `preStop` 能够执行完毕。
+
+    ```yaml title="values-mycluster.yaml"
+    globalConfig:
+      mountPodPatch:
+        - annotations:
+            juicefs-flush-staging: "true"
+    ```
+
 ## 避免使用 `fsGroup` {#avoid-using-fsgroup}
 
 JuiceFS 不支持挂载的时候将文件系统的文件映射为某个 Group ID，如果你在业务 Pod 中使用 fsGroup，kubelet 会去递归的去修改文件系统里面所有文件的所有权和权限，可能导致业务 Pod 启动非常缓慢。
