@@ -50,8 +50,8 @@ func KeysCompatible(secrets map[string]string) {
 	}
 }
 
-// args: raw argv running directly in csi (no shell escaping)
-// cmdArgs: shell-escaped args in mount pod which use stripped values with env
+// args: the real args running in csi
+// cmdArgs: the args in mount pod which using stripped value with env
 func GenAuthCmd(secrets map[string]string, setting *JfsSetting) (args []string, cmdArgs []string, err error) {
 	if secrets == nil {
 		return nil, nil, status.Errorf(codes.InvalidArgument, "Nil secrets")
@@ -135,8 +135,6 @@ func GenAuthCmd(secrets map[string]string, setting *JfsSetting) (args []string, 
 	return
 }
 
-// args: raw argv running directly in csi (no shell escaping)
-// cmdArgs: shell-escaped args in mount pod which use stripped values with env
 func GenFormatCmd(secrets map[string]string, noUpdate bool, setting *JfsSetting) (args []string, cmdArgs []string, err error) {
 	if secrets == nil {
 		return nil, nil, status.Errorf(codes.InvalidArgument, "Nil secrets")

@@ -1092,7 +1092,6 @@ func (s *JfsSetting) ParseFormatOptions() ([][]string, error) {
 	return parsedFormatOptions, nil
 }
 
-// RepresentFormatOptions formats options for direct exec (without shell escaping).
 func (s *JfsSetting) RepresentFormatOptions(parsedOptions [][]string) []string {
 	options := make([]string, 0, len(parsedOptions))
 	for _, pair := range parsedOptions {
