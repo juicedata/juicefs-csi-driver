@@ -37,6 +37,16 @@ kubectl get po -n juicefs-system -l app=juicefs-csi-dashboard
 
 CSI Dashboard is a web-based graphical interface, so it requires appropriate service exposure methods. Generally, two approaches are considered: host node port or Ingress.
 
+### Expose via kubectl port forwarding {#expose-via-kubectl}
+
+After deployment, if you cannot expose the service through Ingress but have `kubectl` access on your local machine, run the following command to map the Dashboard Service port to your local machine:
+
+```shell
+kubectl port-forward -n kube-system svc/juicefs-csi-dashboard 8088:8088
+```
+
+Then, access port 8088 in your local browser to use the Dashboard temporarily.
+
 ### Host Port (NodePort) {#expose-via-node-port}
 
 You need to enable hostNetwork to allow CSI Dashboard to listen directly on the host node port and pin it to a specific node:

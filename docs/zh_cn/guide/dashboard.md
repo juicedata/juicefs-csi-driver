@@ -37,7 +37,17 @@ kubectl get po -n juicefs-system -l app=juicefs-csi-dashboard
 
 CSI Dashboard 是一个网页图形化界面，因此还需要用合适的办法进行服务暴露，一般考虑用宿主机端口或者 Ingress 两种办法。
 
-### 宿主机端口（NodePort） {#expose-via-node-port}
+### 通过 kubectl 端口转发 {#expose-via-kubectl}
+
+部署完毕以后，如果尚无法用 Ingress 进行服务暴露，但是本机具备 `kubectl` 操作权限，那么可以运行下方命令，将 Dashboard Service 端口映射到本地：
+
+```shell
+kubectl port-forward -n kube-system svc/juicefs-csi-dashboard 8088:8088
+```
+
+然后在本机使用浏览器访问 8088 端口，就能临时使用 Dashboard。
+
+### 宿主机端口（NodePort）转发 {#expose-via-node-port}
 
 需要启用 hostNetwork，令 CSI Dashboard 直接监听在宿主机端口，并且固定在特定节点上：
 
