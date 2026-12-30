@@ -20,12 +20,7 @@ import (
 	"strings"
 )
 
-// EscapeBashStr escapes a string so it is safe to embed as a single shell word
-// in POSIX sh (including dash) and bash commands.
-// Non-empty strings containing only safe unquoted ASCII characters are returned
-// unchanged; empty strings are quoted as an empty single-quoted word and all
-// other strings are wrapped in POSIX single quotes with internal single quotes
-// escaped.
+// EscapeBashStr escapes s as a POSIX single-quoted shell word when needed.
 func EscapeBashStr(s string) string {
 	if s == "" {
 		return "''"
@@ -36,8 +31,7 @@ func EscapeBashStr(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// UnescapeBashStr reverses EscapeBashStr (POSIX single-quoted words) as well as
-// legacy ANSI-C quoted words.
+// UnescapeBashStr reverses EscapeBashStr and legacy ANSI-C quoting.
 func UnescapeBashStr(s string) string {
 	if len(s) >= 3 && strings.HasPrefix(s, "$'") && strings.HasSuffix(s, "'") {
 		inner := s[2 : len(s)-1]

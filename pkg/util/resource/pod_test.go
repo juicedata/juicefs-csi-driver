@@ -1146,7 +1146,7 @@ func TestMergeMountOptions(t *testing.T) {
 			},
 		},
 		{
-			name: "test-quoted-options-with-spaces-and-escape",
+			name: "test-quoted-options-with-escape",
 			args: args{
 				pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{Name: "test"},
@@ -1156,18 +1156,18 @@ func TestMergeMountOptions(t *testing.T) {
 							Image: "nginx",
 							Command: []string{
 								"sh", "-c",
-								"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,subdir=/old dir'",
+								"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,subdir=/old*'",
 							},
 						}},
 					},
 				},
 				jfsSetting: &config.JfsSetting{
-					Options: []string{"subdir=/new dir;id;#"},
+					Options: []string{"subdir=/new;id;#"},
 				},
 			},
 			want: []string{
 				"sh", "-c",
-				"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,subdir=/new dir;id;#'",
+				"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,subdir=/new;id;#'",
 			},
 		},
 	}

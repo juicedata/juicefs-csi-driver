@@ -871,13 +871,16 @@ func getMountOptions(cmd []string) []string {
 	if len(cmd) < 3 {
 		return nil
 	}
-	lines := strings.Split(strings.TrimRight(cmd[2], "\n"), "\n")
-	lastLine := strings.TrimSpace(lines[len(lines)-1])
-	idx := strings.Index(lastLine, " -o ")
-	if idx < 0 {
+	mountCmds := strings.Fields(cmd[2])
+	// not valid cmd
+	if len(mountCmds) < 3 {
 		return nil
 	}
-	opts := security.UnescapeBashStr(strings.TrimSpace(lastLine[idx+4:]))
+	// not valid cmd
+	if mountCmds[len(mountCmds)-2] != "-o" {
+		return nil
+	}
+	opts := security.UnescapeBashStr(mountCmds[len(mountCmds)-1])
 	if opts == "" {
 		return nil
 	}

@@ -473,17 +473,19 @@ func MergeMountOptions(pod *corev1.Pod, jfsSetting *config.JfsSetting) {
 	}
 	newOpts = append(newOpts, jfsSetting.Options...)
 
-	if len(pod.Spec.Containers) == 0 || len(pod.Spec.Containers[0].Command) < 3 {
+	if len(pod.Spec.Containers[0].Command) < 3 {
 		return
 	}
-	lines := strings.Split(pod.Spec.Containers[0].Command[2], "\n")
-	lastLine := lines[len(lines)-1]
-	idx := strings.Index(lastLine, " -o ")
-	if idx < 0 {
+	command := strings.Split(pod.Spec.Containers[0].Command[2], "\n")
+	mountCmds := strings.Fields(command[len(command)-1])
+
+	// not valid cmd
+	if len(mountCmds) < 3 || mountCmds[len(mountCmds)-2] != "-o" {
 		return
 	}
-	lines[len(lines)-1] = lastLine[:idx+4] + security.EscapeBashStr(strings.Join(newOpts, ","))
-	pod.Spec.Containers[0].Command[2] = strings.Join(lines, "\n")
+	mountCmds[len(mountCmds)-1] = security.EscapeBashStr(strings.Join(newOpts, ","))
+	command[len(command)-1] = strings.Join(mountCmds, " ")
+	pod.Spec.Containers[0].Command[2] = strings.Join(command, "\n")
 }
 
 // MergeVolumes merges the cache volumes and volume mounts specified in the JfsSetting
