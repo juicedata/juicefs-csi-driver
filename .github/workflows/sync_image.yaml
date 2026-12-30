@@ -41,6 +41,7 @@ jobs:
         env:
           ACR_TOKEN: ${{ secrets.ACR_TOKEN }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           cd ${GITHUB_WORKSPACE}/.github/scripts/
@@ -51,7 +52,7 @@ jobs:
             ./sync.sh juicedata/mount:$TAG_TO_SYNC
           else
             # ce image
-            JUICEFS_CE_LATEST_VERSION=$(curl -fsSL https://api.github.com/repos/juicedata/juicefs/releases/latest | grep tag_name | grep -oE 'v[0-9]+\.[0-9][0-9]*(\.[0-9]+(-[0-9a-z]+)?)?')
+            JUICEFS_CE_LATEST_VERSION=$(gh api repos/juicedata/juicefs/releases/latest --jq '.tag_name // empty')
             if [ -z "$JUICEFS_CE_LATEST_VERSION" ]; then
               echo "Failed to get juicefs ce version"
               exit 1
@@ -102,6 +103,7 @@ jobs:
         env:
           ACR_TOKEN: ${{ secrets.ACR_TOKEN }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           cd ${GITHUB_WORKSPACE}/.github/scripts/
@@ -110,7 +112,7 @@ jobs:
             TAG_TO_SYNC=${{ inputs.csi_tag }}
             ./sync.sh juicedata/juicefs-csi-driver:$TAG_TO_SYNC
           else
-            JUICEFS_CSI_LATEST_VERSION=$(curl -fsSL https://api.github.com/repos/juicedata/juicefs-csi-driver/releases/latest | grep tag_name | grep -oE 'v[0-9]+\.[0-9][0-9]*(\.[0-9]+(-[0-9a-z]+)?)?')
+            JUICEFS_CSI_LATEST_VERSION=$(gh api repos/juicedata/juicefs-csi-driver/releases/latest --jq '.tag_name // empty')
             if [ -z "$JUICEFS_CSI_LATEST_VERSION" ]; then
               echo "Failed to get juicefs csi version"
               exit 1
@@ -137,6 +139,7 @@ jobs:
         env:
           ACR_TOKEN: ${{ secrets.ACR_TOKEN }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           cd ${GITHUB_WORKSPACE}/.github/scripts/
@@ -145,7 +148,7 @@ jobs:
             TAG_TO_SYNC=${{ inputs.operator_tag }}
             ./sync.sh juicedata/juicefs-operator:$TAG_TO_SYNC
           else
-            JUICEFS_OPERATOR_IMG=$(curl -fsSL https://api.github.com/repos/juicedata/juicefs-operator/releases/latest | grep tag_name | grep -oE 'v[0-9]+\.[0-9][0-9]*(\.[0-9]+(-[0-9a-z]+)?)?')
+            JUICEFS_OPERATOR_IMG=$(gh api repos/juicedata/juicefs-operator/releases/latest --jq '.tag_name // empty')
             if [ -z "$JUICEFS_OPERATOR_IMG" ]; then
               echo "Failed to get juicefs cache group operator version"
               exit 1
