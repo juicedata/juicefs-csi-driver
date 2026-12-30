@@ -42,7 +42,7 @@ CSI Dashboard 是一个网页图形化界面，因此还需要用合适的办法
 部署完毕以后，如果尚无法用 Ingress 进行服务暴露，但是本机具备 `kubectl` 操作权限，那么可以运行下方命令，将 Dashboard Service 端口映射到本地：
 
 ```shell
-kubectl port-forward -n kube-system svc/juicefs-csi-dashboard 8088:8088
+kubectl port-forward -n juicefs-system svc/juicefs-csi-dashboard 8088:8088
 ```
 
 然后在本机使用浏览器访问 8088 端口，就能临时使用 Dashboard。
