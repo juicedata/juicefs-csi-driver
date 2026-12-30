@@ -19,6 +19,7 @@ package builder
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/json"
@@ -134,7 +135,10 @@ func (r *VCIBuilder) NewMountSidecar() *corev1.Pod {
 	pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, cacheVolumeMounts...)
 
 	// command
-	pod.Spec.Containers[0].Command = r.genShellCommand(r.genInitCommand(), r.genMountCommand())
+	mountCmd := r.genMountCommand()
+	initCmd := r.genInitCommand()
+	cmd := strings.Join([]string{initCmd, mountCmd}, "\n")
+	pod.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
 
 	return pod
 }

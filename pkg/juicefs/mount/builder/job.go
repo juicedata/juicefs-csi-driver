@@ -53,7 +53,9 @@ func (r *JobBuilder) NewJobForCreateVolume() *batchv1.Job {
 	jobName := GenJobNameByVolumeId(r.jfsSetting.VolumeId) + "-createvol"
 	job := r.newJob(jobName)
 	jobCmd := r.getCreateVolumeCmd()
-	job.Spec.Template.Spec.Containers[0].Command = r.genShellCommand(r.genInitCommand(), jobCmd)
+	initCmd := r.genInitCommand()
+	cmd := strings.Join([]string{initCmd, jobCmd}, "\n")
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
 
 	builderLog.Info("create volume job", "command", jobCmd)
 	return job
@@ -63,7 +65,9 @@ func (r *JobBuilder) NewJobForDeleteVolume() *batchv1.Job {
 	jobName := GenJobNameByVolumeId(r.jfsSetting.VolumeId) + "-delvol"
 	job := r.newJob(jobName)
 	jobCmd := r.getDeleteVolumeCmd()
-	job.Spec.Template.Spec.Containers[0].Command = r.genShellCommand(r.genInitCommand(), jobCmd)
+	initCmd := r.genInitCommand()
+	cmd := strings.Join([]string{initCmd, jobCmd}, "\n")
+	job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", cmd}
 	builderLog.Info("delete volume job", "command", jobCmd)
 	return job
 }

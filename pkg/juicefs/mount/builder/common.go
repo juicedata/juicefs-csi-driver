@@ -219,17 +219,6 @@ func (r *BaseBuilder) genMountCommand() string {
 	return cmd
 }
 
-// genShellCommand joins non-empty shell commands with newlines for sh -c.
-func (r *BaseBuilder) genShellCommand(cmds ...string) []string {
-	nonEmpty := make([]string, 0, len(cmds))
-	for _, c := range cmds {
-		if c != "" {
-			nonEmpty = append(nonEmpty, c)
-		}
-	}
-	return []string{"sh", "-c", strings.Join(nonEmpty, "\n")}
-}
-
 // genInitCommand generates init command
 func (r *BaseBuilder) genInitCommand() string {
 	formatCmd := r.jfsSetting.FormatCmd
