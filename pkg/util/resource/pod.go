@@ -482,7 +482,7 @@ func MergeMountOptions(pod *corev1.Pod, jfsSetting *config.JfsSetting) {
 	if idx < 0 {
 		return
 	}
-	lines[len(lines)-1] = lastLine[:idx+4] + security.EscapeKubeEnv(security.EscapeBashStr(strings.Join(newOpts, ",")))
+	lines[len(lines)-1] = lastLine[:idx+4] + security.EscapeBashStr(strings.Join(newOpts, ","))
 	pod.Spec.Containers[0].Command[2] = strings.Join(lines, "\n")
 }
 
