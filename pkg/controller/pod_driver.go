@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -350,12 +351,10 @@ func (p *PodDriver) podCompleteHandler(ctx context.Context, pod *corev1.Pod) (Re
 	}
 	log := util.GenLog(ctx, podDriverLog, "podCompleteHandler")
 
-	setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
+	hashVal, err := p.recoveryHash(ctx, pod)
 	if err != nil {
-		log.Error(err, "gen setting error")
 		return Result{}, err
 	}
-	hashVal := setting.HashVal
 
 	unlock, err := config.LockPod(ctx, config.GetPodLockKey(pod, hashVal))
 	if err != nil {
@@ -520,14 +519,15 @@ func (p *PodDriver) podDeletedHandler(ctx context.Context, pod *corev1.Pod) (Res
 	if pod.Annotations == nil {
 		return Result{}, nil
 	}
-	existTargets := make(map[string]string)
-
-	setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
-	if err != nil {
-		log.Error(err, "gen setting error")
-		return Result{}, err
+	refs := podmount.GetRef(pod)
+	var hashVal string
+	if refs != 0 {
+		var err error
+		hashVal, err = p.recoveryHash(ctx, pod)
+		if err != nil {
+			return Result{}, err
+		}
 	}
-	hashVal := setting.HashVal
 
 	unlock, err := config.LockPod(ctx, config.GetPodLockKey(pod, hashVal))
 	if err != nil {
@@ -535,24 +535,17 @@ func (p *PodDriver) podDeletedHandler(ctx context.Context, pod *corev1.Pod) (Res
 	}
 	defer unlock()
 
-	for k, v := range pod.Annotations {
-		// annotation is checked in beginning, don't double-check here
-		if k == util.GetReferenceKey(v) {
-			existTargets[k] = v
-		}
-	}
-
 	hasAvailPod := p.getAvailableMountPod(pod.Labels[common.PodUniqueIdLabelKey], resource.GetUpgradeUUID(pod))
 
 	// if no reference, clean up
-	if len(existTargets) == 0 && !hasAvailPod {
+	if refs == 0 && !hasAvailPod {
 		if res, err := p.cleanBeforeDeleted(ctx, pod); err != nil {
 			return res, err
 		}
 	}
 
 	// create
-	if len(existTargets) != 0 && !hasAvailPod {
+	if refs != 0 && !hasAvailPod {
 		// create pod
 		newPodName := podmount.GenPodNameByUniqueId(resource.GetUniqueId(*pod), true)
 		log.Info("pod targetPath not empty, need to create a new one", "newPodName", newPodName)
@@ -996,9 +989,24 @@ func (p *PodDriver) CleanUpCache(ctx context.Context, pod *corev1.Pod) {
 	}
 }
 
+func (p *PodDriver) recoveryHash(ctx context.Context, pod *corev1.Pod) (string, error) {
+	setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
+	if errors.Is(err, config.ErrAmbiguousMountPod) {
+		// Recover the existing shared mount without applying one consumer's settings to all others.
+		return pod.Labels[common.PodJuiceHashLabelKey], nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return setting.HashVal, nil
+}
+
 func (p *PodDriver) applyConfigPatch(ctx context.Context, pod *corev1.Pod) error {
 	log := util.GenLog(ctx, podDriverLog, "applyConfigPatch")
 	setting, err := config.GenSettingAttrWithMountPod(ctx, p.Client, pod)
+	if errors.Is(err, config.ErrAmbiguousMountPod) {
+		return nil
+	}
 	if err != nil {
 		log.Error(err, "gen setting error")
 		return err

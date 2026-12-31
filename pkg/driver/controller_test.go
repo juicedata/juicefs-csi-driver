@@ -39,7 +39,6 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/juicefs/mocks"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util/dispatch"
-	"github.com/juicedata/juicefs-csi-driver/pkg/util/resource"
 )
 
 func TestNewControllerService(t *testing.T) {
@@ -298,7 +297,6 @@ func TestDeleteVolume(t *testing.T) {
 					vols: map[string]int64{
 						volumeId: int64(1),
 					},
-					volLocks: resource.NewVolumeLocks(),
 				}
 
 				_, err := juicefsDriver.DeleteVolume(ctx, req)
@@ -326,9 +324,8 @@ func TestDeleteVolume(t *testing.T) {
 				ctx := context.Background()
 
 				juicefsDriver := controllerService{
-					juicefs:  nil,
-					vols:     make(map[string]int64),
-					volLocks: resource.NewVolumeLocks(),
+					juicefs: nil,
+					vols:    make(map[string]int64),
 				}
 
 				_, err := juicefsDriver.DeleteVolume(ctx, req)
@@ -362,9 +359,8 @@ func TestDeleteVolume(t *testing.T) {
 				mockJuicefs.EXPECT().JfsDeleteVol(context.Background(), volumeId, volumeId, secret, nil, nil).Return(errors.New("test"))
 
 				juicefsDriver := controllerService{
-					juicefs:  mockJuicefs,
-					vols:     map[string]int64{volumeId: int64(1)},
-					volLocks: resource.NewVolumeLocks(),
+					juicefs: mockJuicefs,
+					vols:    map[string]int64{volumeId: int64(1)},
 				}
 
 				_, err := juicefsDriver.DeleteVolume(ctx, req)
@@ -392,9 +388,8 @@ func TestDeleteVolume(t *testing.T) {
 				ctx := context.Background()
 
 				juicefsDriver := controllerService{
-					juicefs:  nil,
-					vols:     make(map[string]int64),
-					volLocks: resource.NewVolumeLocks(),
+					juicefs: nil,
+					vols:    make(map[string]int64),
 				}
 
 				_, err := juicefsDriver.DeleteVolume(ctx, req)

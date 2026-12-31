@@ -18,6 +18,7 @@ package juicefs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -41,21 +42,26 @@ const (
 	testSourceVol  = "pvc-source"
 )
 
+func fastSnapshotPoll(t *testing.T) {
+	t.Helper()
+	orig := snapshotJobPollInterval
+	snapshotJobPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { snapshotJobPollInterval = orig })
+}
+
 func newTestJuicefsForRestore(t *testing.T) (*juicefs, *fake.Clientset) {
 	t.Helper()
 
-	origPoll := restoreJobPollInterval
+	fastSnapshotPoll(t)
 	origNamespace := config.Namespace
 	origMountImage := config.DefaultEEMountImage
 	origNodeName := config.NodeName
 
-	restoreJobPollInterval = 10 * time.Millisecond
 	config.Namespace = "kube-system"
 	config.DefaultEEMountImage = "juicedata/mount:ee-5.1.0"
 	config.NodeName = ""
 
 	t.Cleanup(func() {
-		restoreJobPollInterval = origPoll
 		config.Namespace = origNamespace
 		config.DefaultEEMountImage = origMountImage
 		config.NodeName = origNodeName
@@ -63,7 +69,10 @@ func newTestJuicefsForRestore(t *testing.T) (*juicefs, *fake.Clientset) {
 
 	t.Setenv("JFS_NO_UPDATE_CONFIG", "")
 
-	fakeClient := fake.NewSimpleClientset()
+	fakeClient := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "juicefs-snapshot-" + testSnapshotID + "-secret", Namespace: config.Namespace},
+		Data:       map[string][]byte{"jfsSettings": []byte(`{"VolumeId":"` + testSourceVol + `"}`)},
+	})
 	j := &juicefs{
 		K8sClient: &k8s.K8sClient{Interface: fakeClient},
 	}
@@ -105,6 +114,15 @@ func seedRestoreJob(t *testing.T, client *fake.Clientset, targetVol string, muta
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 		Name:      builder.GenRestoreJobName(testSnapshotID, targetVol),
 		Namespace: config.Namespace,
+	}}
+	job.Labels = map[string]string{"app": "juicefs-restore", "snapshot": testSnapshotID}
+	job.Spec.Template.Spec.Containers = []corev1.Container{{
+		Command: []string{"sh", "-c", fmt.Sprintf(`echo "Target Volume: %s"
+%s test-fs /mnt/jfs -o background
+juicefs clone -p /mnt/jfs/.snapshots/%s/%s /mnt/jfs/%s`, targetVol, config.JfsMountPath, testSourceVol, testSnapshotID, targetVol)},
+		Env: []corev1.EnvVar{{Name: "token", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "juicefs-snapshot-" + testSnapshotID + "-secret"}, Key: "token",
+		}}}},
 	}}
 	for _, m := range mutators {
 		m(job)
@@ -161,6 +179,9 @@ func TestRestoreSnapshot_ExistingJob(t *testing.T) {
 	}{
 		{"completed", []func(*batchv1.Job){completeJob}, ""},
 		{"completed and terminating", []func(*batchv1.Job){completeJob, terminateJob}, ""},
+		{"completed for another directory", []func(*batchv1.Job){completeJob, func(job *batchv1.Job) {
+			job.Spec.Template.Spec.Containers[0].Command[2] += "/previous"
+		}}, "different source or destination"},
 		{"terminating before completion", []func(*batchv1.Job){terminateJob}, "being deleted"},
 	}
 	for _, tc := range cases {

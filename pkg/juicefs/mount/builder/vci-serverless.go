@@ -18,7 +18,6 @@ package builder
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,7 +26,6 @@ import (
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
 	"github.com/juicedata/juicefs-csi-driver/pkg/config"
-	"github.com/juicedata/juicefs-csi-driver/pkg/util/security"
 )
 
 const (
@@ -94,34 +92,8 @@ func (r *VCIBuilder) NewMountSidecar() *corev1.Pod {
 	VCIPropagationBytes, _ := json.Marshal(propagations)
 	pod.Annotations[VCIPropagation] = string(VCIPropagationBytes)
 
-	// check mount & create subpath & set quota
-	capacity := ""
-	if r.capacity > 0 {
-		capacity = strconv.FormatInt(r.capacity, 10)
-	}
-	subpath := r.jfsSetting.SubPath
-	community := "ce"
-	if !r.jfsSetting.IsCe {
-		community = "ee"
-	}
-	quotaPath := r.getQuotaPath()
-	name := r.jfsSetting.Name
 	pod.Spec.Containers[0].Name = mountContainerName
-	if pod.Spec.Containers[0].Lifecycle == nil {
-		pod.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{}
-	}
-	pod.Spec.Containers[0].Lifecycle.PostStart = &corev1.LifecycleHandler{
-		Exec: &corev1.ExecAction{Command: []string{"bash", "-c",
-			fmt.Sprintf("time subpath=%s name=%s capacity=%s community=%s quotaPath=%s %s '%s' >> /proc/1/fd/1",
-				security.EscapeBashStr(subpath),
-				security.EscapeBashStr(name),
-				capacity,
-				community,
-				security.EscapeBashStr(quotaPath),
-				checkMountScriptPath,
-				security.EscapeBashStr(r.jfsSetting.MountPath),
-			)}},
-	}
+	r.setMountPostStart(&pod.Spec.Containers[0])
 	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, []corev1.EnvVar{{Name: "JFS_NO_UMOUNT", Value: "1"}, {Name: "JFS_FOREGROUND", Value: "1"}}...)
 
 	// generate volumes and volumeMounts only used in VCI serverless sidecar

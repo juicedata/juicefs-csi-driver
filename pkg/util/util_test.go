@@ -1980,3 +1980,11 @@ func TestMkdirIfNotExist(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotHandleRoundTrip(t *testing.T) {
+	const source = "source|partition"
+	snapshotID, volumeID, err := ParseSnapshotHandle(EnsureSnapshotHandle("snap", source))
+	if err != nil || snapshotID != "snap" || volumeID != source {
+		t.Fatalf("snapshot = %q, volume = %q, err = %v", snapshotID, volumeID, err)
+	}
+}

@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"reflect"
 	"strconv"
 	"strings"
@@ -238,12 +237,7 @@ func (d *nodeService) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 
 	log.Info("get volume context", "volCtx", volCtx)
 
-	mountOptions := []string{}
-	// get mountOptions from PV.volumeAttributes or StorageClass.parameters
-	if opts, ok := volCtx["mountOptions"]; ok {
-		mountOptions = strings.Split(opts, ",")
-	}
-	mountOptions = append(mountOptions, options...)
+	mountOptions := config.VolumeMountOptions(volCtx, options)
 
 	log.Info("mounting juicefs", "secret", fmt.Sprintf("%+v", reflect.ValueOf(secrets).MapKeys()), "options", mountOptions)
 	jfs, err := d.juicefs.JfsMount(ctxWithLog, volumeID, target, secrets, volCtx, mountOptions)
@@ -296,21 +290,10 @@ func (d *nodeService) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 		if settings.PV != nil {
 			capacity = settings.PV.Spec.Capacity.Storage().Value()
 		}
-		quotaPath := settings.SubPath
-		var subdir string
-		for _, o := range settings.Options {
-			pair := strings.Split(o, "=")
-			if len(pair) != 2 {
-				continue
-			}
-			if pair[0] == "subdir" {
-				subdir = path.Join("/", pair[1])
-			}
-		}
-
+		quotaPath := settings.QuotaPath()
 		d.quotaPool.Run(context.Background(), func(ctx context.Context) {
 			err := retry.OnError(retry.DefaultRetry, func(err error) bool { return true }, func() error {
-				return d.juicefs.SetQuota(ctx, secrets, settings, path.Join(subdir, quotaPath), capacity)
+				return d.juicefs.SetQuota(ctx, secrets, settings, quotaPath, capacity)
 			})
 			if err != nil {
 				log.Error(err, "set quota failed")

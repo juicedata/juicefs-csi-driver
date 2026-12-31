@@ -27,12 +27,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/klog/v2"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util"
 )
 
 var (
@@ -768,10 +770,12 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 			NodeSelector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{"topology.kubernetes.io/zone": "us-west-1"},
 			},
-			Labels: map[string]string{"patch": "matched-node"},
+			Labels:       map[string]string{"patch": "matched-node"},
+			MountOptions: []string{"subdir=/groups/${VOLUME_ID}"},
 		},
 	}
 
+	target := "/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/pv-a/mount"
 	mountPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "mount-pod",
@@ -781,8 +785,10 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 				common.PodJuiceHashLabelKey: "old-hash",
 			},
 			Annotations: map[string]string{
-				common.UniqueId:    "unique-id",
-				common.JuiceFSUUID: "test-fs",
+				common.UniqueId:              "unique-id",
+				common.JuiceFSUUID:           "test-fs",
+				common.JuicefsMountShareMode: "fsShareMount",
+				util.GetReferenceKey(target): target,
 			},
 		},
 		Spec: corev1.PodSpec{
@@ -807,12 +813,13 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 			},
 			&corev1.PersistentVolume{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "unique-id",
+					Name: "pv-a",
 				},
 				Spec: corev1.PersistentVolumeSpec{
 					PersistentVolumeSource: corev1.PersistentVolumeSource{
 						CSI: &corev1.CSIPersistentVolumeSource{
-							VolumeAttributes: map[string]string{},
+							VolumeHandle:     "handle-a",
+							VolumeAttributes: map[string]string{"subPath": "vol-a"},
 						},
 					},
 				},
@@ -827,10 +834,31 @@ func TestGenSettingAttrWithMountPodRespectsNodeSelector(t *testing.T) {
 	}
 
 	setting, err := GenSettingAttrWithMountPod(context.TODO(), client, mountPod)
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Equal(t, "handle-a", setting.VolumeId)
+	assert.Equal(t, "vol-a", setting.SubPath)
 	assert.NotNil(t, setting.Node)
 	assert.Equal(t, "node-a", setting.Node.Name)
 	assert.Equal(t, "matched-node", setting.Attr.Labels["patch"])
+
+	other := strings.Replace(target, "/pv-a/", "/pv-b/", 1)
+	mountPod.Annotations["example.com/previous-target"] = other
+	assert.NoError(t, setting.ReNew(mountPod, nil, setting.PV, nil))
+	mountPod.Annotations[util.GetReferenceKey(other)] = other
+	err = setting.ReNew(mountPod, nil, setting.PV, nil)
+	assert.ErrorContains(t, err, "references to multiple PVs")
+	GlobalConfig.MountPodPatch = []MountPodPatch{{PVCSelector: &PVCSelector{MatchName: "only-a"}, MountOptions: []string{"subdir=/team"}}}
+	assert.Empty(t, MountPodPVName(mountPod))
+	_, err = GenSettingAttrWithMountPod(t.Context(), client, mountPod)
+	assert.ErrorContains(t, err, "references to multiple PVs")
+	GlobalConfig.MountPodPatch = nil
+	want := "pv-a"
+	if util.GetReferenceKey(other) < util.GetReferenceKey(target) {
+		want = "pv-b"
+	}
+	assert.Equal(t, want, MountPodPVName(mountPod))
 }
 
 func Test_genCacheDirs(t *testing.T) {
@@ -2271,6 +2299,126 @@ func TestGenHashOfSetting(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("GenHashOfSetting() got = %v, want %v", got, tt.want)
 			}
+		})
+	}
+}
+
+func TestMountPodHashKeepsCallerOrder(t *testing.T) {
+	options := []string{"subdir=/z", "subdir=/a"}
+	attr := &PodAttr{Env: []corev1.EnvVar{{Name: "Z"}, {Name: "A"}}}
+	s := JfsSetting{Options: options, Attr: attr, VolumeId: "volume"}
+	hash := GenHashOfSetting(klog.NewKlogr(), s)
+	assert.Equal(t, []string{"subdir=/z", "subdir=/a"}, s.Options)
+	assert.Equal(t, "Z", s.Attr.Env[0].Name)
+	s.SetMountPodHash()
+	assert.Equal(t, hash, s.HashVal)
+	assert.Equal(t, "volume", s.VolumeId)
+	assert.Equal(t, []string{"subdir=/a", "subdir=/z"}, s.Options)
+	assert.Equal(t, "A", s.Attr.Env[0].Name)
+	assert.Equal(t, []string{"subdir=/z", "subdir=/a"}, options)
+	assert.Equal(t, "Z", attr.Env[0].Name)
+}
+
+func TestSharedMountHashForVolumeSubdir(t *testing.T) {
+	hash := func(option, id, subPath string) string {
+		return GenHashOfSetting(klog.NewKlogr(), JfsSetting{MountShareMode: "fsShareMount", UniqueId: "fs", VolumeId: id, SubPath: subPath, Options: []string{"subdir=/groups/" + option}})
+	}
+	const byID, byPath = "${VOLUME_ID}", "${SUB_PATH}"
+	assert.NotEqual(t, hash(byID, "pv-a", "vol"), hash(byID, "pv-b", "vol"))
+	assert.NotEqual(t, hash(byPath, "pv", "vol-a"), hash(byPath, "pv", "vol-b"))
+	assert.Equal(t, hash("shared", "pv-a", "vol-a"), hash("shared", "pv-b", "vol-b"))
+}
+
+func TestSharedPodRenewVolumeAttributeSubdir(t *testing.T) {
+	oldFS, oldSC, old := FSShareMount, StorageClassShareMount, GlobalConfig
+	t.Cleanup(func() { FSShareMount, StorageClassShareMount, GlobalConfig = oldFS, oldSC, old })
+	FSShareMount, StorageClassShareMount, GlobalConfig = false, false, &Config{}
+	target := "/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/pv-a/mount"
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "system", Name: "shared",
+		Labels:      map[string]string{common.PodUniqueIdLabelKey: "fs"},
+		Annotations: map[string]string{common.UniqueId: "fs", common.JuicefsMountShareMode: "fsShareMount", util.GetReferenceKey(target): target},
+	}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Command: []string{"sh", "-c", "exec /sbin/mount.juicefs fs /jfs/fs -o subdir=/team"}}}}}
+	pv := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-a"}}
+	pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{VolumeHandle: "vol", VolumeAttributes: map[string]string{"mountOptions": "debug,subdir=/team", "subPath": "vol"}}
+	pv.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany}
+	pv.Spec.MountOptions = []string{"cache-size=1024"}
+	saved := JfsSetting{Options: []string{"subdir=/team"}, Attr: &PodAttr{}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: "juicefs-fs-secret"}, Data: map[string][]byte{"jfsSettings": []byte(saved.String())}}
+	for _, objects := range [][]runtime.Object{{pv}, {pv, secret}} {
+		client := &k8sclient.K8sClient{Interface: fake.NewSimpleClientset(objects...)}
+		got, err := GenSettingAttrWithMountPod(t.Context(), client, pod)
+		if assert.NoError(t, err) {
+			assert.ElementsMatch(t, []string{"ro", "debug", "subdir=/team", "cache-size=1024"}, got.Options)
+		}
+	}
+	delete(pod.Annotations, util.GetReferenceKey(target))
+	pod.Annotations["example.com/previous-target"] = target
+	assert.Empty(t, MountPodPVName(pod))
+}
+
+func TestMergeMountOptionsIsolation(t *testing.T) {
+	patch := make([]string, 1, 3)
+	patch[0] = "subdir=/team"
+	merged := mergeMountOptions([]string{"subdir=/old", "debug"}, patch)
+	assert.Equal(t, []string{"subdir=/team", "debug"}, merged)
+	merged[0] = "changed"
+	assert.Equal(t, []string{"subdir=/team", "", ""}, patch[:3])
+	assert.Equal(t, []string{}, mergeMountOptions(nil, nil))
+}
+
+func TestRestoredVolumeQuotaPath(t *testing.T) {
+	quota := func(opts ...string) string {
+		setting := JfsSetting{VolumeId: "pv", Options: opts, SubPath: "data"}
+		return setting.QuotaPath()
+	}
+	assert.Equal(t, "data", quota())
+	assert.Equal(t, "/team data/data", quota("subdir=/team data", "debug"))
+	assert.Equal(t, "/team/data", quota("debug,subdir=/team"))
+	assert.Equal(t, "/team/pv/data", quota("subdir=/first", "subdir=/team/${VOLUME_ID}"))
+}
+
+func TestCheckRestoredSubdir(t *testing.T) {
+	const conflict = "conflicting subdir"
+	for _, tc := range []struct {
+		name, saved string
+		options     []string
+		shared      bool
+		wantErr     string
+	}{
+		{"matching option last", "/a", []string{"subdir=/z", "subdir=/a"}, false, conflict},
+		{"matching option first", "/a", []string{"subdir=/a", "subdir=/z"}, false, conflict},
+		{"conflict in middle", "/a", []string{"subdir=/a", "subdir=/z", "subdir=/a"}, false, conflict},
+		{"equivalent paths", "/a", []string{"subdir=/a/", "subdir=/a"}, false, ""},
+		{"equivalent template", "/a", []string{"subdir=/${VOLUME_ID}", "subdir=/a/"}, false, ""},
+		{"template conflict", "/a", []string{"subdir=/${SUB_PATH}", "subdir=/a"}, false, conflict},
+		{"root", "/", nil, false, ""},
+		{"missing option", "/a", nil, false, "restored volume directory"},
+		{"ordinary volume", "", []string{"subdir=/z", "subdir=/a"}, false, ""},
+		{"shared grouped option", "/a", []string{"debug,subdir=/a"}, true, ""},
+		{"shared conflict", "/a", []string{"debug,subdir=/z", "subdir=/a"}, true, conflict},
+		{"non-shared grouped option", "/a", []string{"debug,subdir=/a"}, false, "separate mountOptions entry"},
+		{"unrelated template", "/a", []string{"cache-dir=${MOUNT_POINT}", "subdir=/a"}, false, ""},
+		{"unresolved mount point", "/", []string{"subdir=${MOUNT_POINT}"}, false, "MOUNT_POINT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := JfsSetting{VolumeId: "a", SubPath: "data", Options: tc.options, PV: &corev1.PersistentVolume{}, Attr: &PodAttr{}}
+			if tc.shared {
+				s.MountShareMode = "fsShareMount"
+			}
+			attrs := map[string]string{common.RestoredSubdirKey: tc.saved}
+			check := func() {
+				t.Helper()
+				err := s.CheckRestoredSubdir(attrs)
+				if tc.wantErr != "" {
+					assert.ErrorContains(t, err, tc.wantErr)
+				} else {
+					assert.NoError(t, err)
+				}
+			}
+			check()
+			s.SetMountPodHash()
+			check()
 		})
 	}
 }
