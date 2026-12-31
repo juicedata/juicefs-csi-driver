@@ -50,6 +50,18 @@ func TestBaseBuilder_GetEnvKey(t *testing.T) {
 			},
 		},
 		{
+			name: "with session-token in format-options",
+			fields: fields{
+				jfsSetting: &config.JfsSetting{
+					MetaUrl:       "redis://",
+					FormatOptions: "session-token=xxx=xx=",
+				},
+			},
+			want: []string{
+				"metaurl", "sessiontoken",
+			},
+		},
+		{
 			name: "with initconfig",
 			fields: fields{
 				jfsSetting: &config.JfsSetting{
@@ -92,5 +104,29 @@ func TestBaseBuilder_NewSecretLimitsQuotaSetDuration(t *testing.T) {
 		if !strings.Contains(script, command) {
 			t.Fatalf("check mount script does not limit quota set command %q", command)
 		}
+	}
+}
+
+func TestBaseBuilder_NewSecretSessionToken(t *testing.T) {
+	setting := &config.JfsSetting{
+		FormatOptions: "session-token=my-secret-token=123=",
+		Attr:          &config.PodAttr{},
+	}
+	secret := (&BaseBuilder{jfsSetting: setting}).NewSecret()
+
+	if got := secret.StringData["sessiontoken"]; got != "my-secret-token=123=" {
+		t.Fatalf("NewSecret() sessiontoken = %q, want %q", got, "my-secret-token=123=")
+	}
+	if got := secret.StringData["session-token"]; got != "my-secret-token=123=" {
+		t.Fatalf("NewSecret() session-token = %q, want %q", got, "my-secret-token=123=")
+	}
+
+	options, err := setting.ParseFormatOptions()
+	if err != nil {
+		t.Fatalf("ParseFormatOptions() unexpected error: %v", err)
+	}
+	stripped := setting.StripFormatOptions(options, []string{"session-token"})
+	if got := strings.Join(stripped, " "); got != "--session-token=${sessiontoken}" {
+		t.Fatalf("StripFormatOptions() = %q, want %q", got, "--session-token=${sessiontoken}")
 	}
 }
