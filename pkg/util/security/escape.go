@@ -17,33 +17,52 @@
 package security
 
 import (
-	"fmt"
 	"strings"
 )
 
-// According to https://www.gnu.org/software/bash/manual/html_node/ANSI_002dC-Quoting.html#ANSI_002dC-Quoting
-// a -> a
-// a b -> a b
-// $a -> $'$a'
-// $'a' -> $'$\'$a'\'
+// EscapeBashStr escapes s as a POSIX single-quoted shell word when needed.
 func EscapeBashStr(s string) string {
-	if !containsOne(s, []rune{'$', '`', '&', ';', '>', '|', '(', ')'}) {
+	if s == "" {
+		return "''"
+	}
+	if isSafeShellWord(s) {
 		return s
 	}
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `'`, `\'`)
-	return fmt.Sprintf(`$'%s'`, s)
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func containsOne(target string, chars []rune) bool {
-	charMap := make(map[rune]bool, len(chars))
-	for _, c := range chars {
-		charMap[c] = true
+// UnescapeBashStr reverses EscapeBashStr and legacy ANSI-C quoting.
+func UnescapeBashStr(s string) string {
+	if len(s) >= 3 && strings.HasPrefix(s, "$'") && strings.HasSuffix(s, "'") {
+		inner := s[2 : len(s)-1]
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) {
+				i++
+			}
+			b.WriteByte(inner[i])
+		}
+		return b.String()
 	}
-	for _, s := range target {
-		if charMap[s] {
-			return true
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], `'\''`, `'`)
+	}
+	return s
+}
+
+func isSafeShellWord(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '_', '-', '.', '/', ':', '@', '+', '=', ',', '%':
+			continue
+		default:
+			return false
 		}
 	}
-	return false
+	return true
 }

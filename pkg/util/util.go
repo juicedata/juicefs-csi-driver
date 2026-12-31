@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/juicedata/juicefs-csi-driver/pkg/common"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util/security"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
@@ -879,7 +880,11 @@ func getMountOptions(cmd []string) []string {
 	if mountCmds[len(mountCmds)-2] != "-o" {
 		return nil
 	}
-	return strings.Split(mountCmds[len(mountCmds)-1], ",")
+	opts := security.UnescapeBashStr(mountCmds[len(mountCmds)-1])
+	if opts == "" {
+		return nil
+	}
+	return strings.Split(opts, ",")
 }
 
 // GetJfsInternalFileName returns the correct filename for JuiceFS internal files

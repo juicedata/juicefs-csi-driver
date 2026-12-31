@@ -38,6 +38,7 @@ import (
 	"github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 	k8s "github.com/juicedata/juicefs-csi-driver/pkg/k8sclient"
 	"github.com/juicedata/juicefs-csi-driver/pkg/util"
+	"github.com/juicedata/juicefs-csi-driver/pkg/util/security"
 )
 
 func IsPodReady(pod *corev1.Pod) bool {
@@ -482,7 +483,7 @@ func MergeMountOptions(pod *corev1.Pod, jfsSetting *config.JfsSetting) {
 	if len(mountCmds) < 3 || mountCmds[len(mountCmds)-2] != "-o" {
 		return
 	}
-	mountCmds[len(mountCmds)-1] = strings.Join(newOpts, ",")
+	mountCmds[len(mountCmds)-1] = security.EscapeBashStr(strings.Join(newOpts, ","))
 	command[len(command)-1] = strings.Join(mountCmds, " ")
 	pod.Spec.Containers[0].Command[2] = strings.Join(command, "\n")
 }

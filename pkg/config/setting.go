@@ -379,12 +379,37 @@ func ParseSettingWithNode(ctx context.Context, secrets, volCtx map[string]string
 	if err := jfsSetting.genFormatCmd(secrets); err != nil {
 		return nil, err
 	}
+	if err := jfsSetting.validateKubeEnvExpansion(); err != nil {
+		return nil, err
+	}
 	if StorageClassShareMount {
 		jfsSetting.MountShareMode = "storageClassShareMount"
 	} else if FSShareMount {
 		jfsSetting.MountShareMode = "fsShareMount"
 	}
 	return &jfsSetting, nil
+}
+
+// validateKubeEnvExpansion rejects Kubernetes $(VAR) syntax in values that are
+// embedded into Container.Command, preventing kubelet from expanding container
+// env vars before POSIX shell quoting takes effect.
+func (s *JfsSetting) validateKubeEnvExpansion() error {
+	for _, v := range []string{s.Name, s.UniqueId, s.SubPath, s.FormatCmd} {
+		if strings.Contains(v, "$(") {
+			return status.Errorf(codes.InvalidArgument, "invalid parameter containing '$('")
+		}
+	}
+	for _, opt := range s.Options {
+		if strings.Contains(opt, "$(") {
+			return status.Errorf(codes.InvalidArgument, "invalid mount option containing '$('")
+		}
+	}
+	for _, path := range s.Configs {
+		if strings.Contains(path, "$(") {
+			return status.Errorf(codes.InvalidArgument, "invalid config mount path containing '$('")
+		}
+	}
+	return nil
 }
 
 func GenCacheDirs(jfsSetting *JfsSetting, volCtx map[string]string) error {
@@ -1014,6 +1039,9 @@ func (s *JfsSetting) reNew(mountPod *corev1.Pod, pvc *corev1.PersistentVolumeCla
 	if err := GenCacheDirs(s, nil); err != nil {
 		return err
 	}
+	if err := s.validateKubeEnvExpansion(); err != nil {
+		return err
+	}
 	s.HashVal = GenHashOfSetting(log, *s)
 	s.UpgradeUUID = mountPod.Labels[common.PodUpgradeUUIDLabelKey]
 	if mountPod.Labels[common.PodUpgradeUUIDLabelKey] == "" {
@@ -1065,11 +1093,11 @@ func (s *JfsSetting) ParseFormatOptions() ([][]string, error) {
 }
 
 func (s *JfsSetting) RepresentFormatOptions(parsedOptions [][]string) []string {
-	options := make([]string, 0)
+	options := make([]string, 0, len(parsedOptions))
 	for _, pair := range parsedOptions {
-		option := security.EscapeBashStr(pair[0])
+		option := pair[0]
 		if pair[1] != "" {
-			option = fmt.Sprintf("%s=%s", option, security.EscapeBashStr(pair[1]))
+			option = fmt.Sprintf("%s=%s", option, pair[1])
 		}
 		options = append(options, "--"+option)
 	}

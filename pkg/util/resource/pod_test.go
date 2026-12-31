@@ -1095,6 +1095,81 @@ func TestMergeMountOptions(t *testing.T) {
 				"cp test.config /root/test.config\n/usr/bin/juicefs auth jfs-test --access-key=ceph --token=${token} --secret-key=${secretkey} --conf-dir=/root/.juicefs\n/sbin/mount.juicefs test /jfs/mntPath -o foreground,no-update,metrics=0.0.0.0:8081,cache-size=10241",
 			},
 		},
+		{
+			name: "test-ee-quoted-options-with-glob",
+			args: args{
+				pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "test"},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{
+							Name:  "test-cn",
+							Image: "nginx",
+							Command: []string{
+								"sh", "-c",
+								"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,cache-dir=/data*/jfs'",
+							},
+						}},
+					},
+				},
+				jfsSetting: &config.JfsSetting{
+					Options: []string{"cache-dir=/data*/jfs"},
+				},
+			},
+			want: []string{
+				"sh", "-c",
+				"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,cache-dir=/data*/jfs'",
+			},
+		},
+		{
+			name: "test-ce-quoted-options-with-glob",
+			args: args{
+				pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "test"},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{
+							Name:  "test-cn",
+							Image: "nginx",
+							Command: []string{
+								"sh", "-c",
+								"exec /bin/mount.juicefs ${metaurl} /jfs/pv-1 -o 'cache-dir=/data*/jfs,metrics=0.0.0.0:9567'",
+							},
+						}},
+					},
+				},
+				jfsSetting: &config.JfsSetting{
+					Options: []string{"cache-dir=/data*/jfs"},
+				},
+			},
+			want: []string{
+				"sh", "-c",
+				"exec /bin/mount.juicefs ${metaurl} /jfs/pv-1 -o 'metrics=0.0.0.0:9567,cache-dir=/data*/jfs'",
+			},
+		},
+		{
+			name: "test-quoted-options-with-escape",
+			args: args{
+				pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: "test"},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{
+							Name:  "test-cn",
+							Image: "nginx",
+							Command: []string{
+								"sh", "-c",
+								"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,subdir=/old*'",
+							},
+						}},
+					},
+				},
+				jfsSetting: &config.JfsSetting{
+					Options: []string{"subdir=/new;id;#"},
+				},
+			},
+			want: []string{
+				"sh", "-c",
+				"exec /sbin/mount.juicefs myfs /jfs/pv-1 -o 'foreground,no-update,subdir=/new;id;#'",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

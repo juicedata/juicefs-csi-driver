@@ -1423,6 +1423,45 @@ func TestGetMountOptionsOfPod(t *testing.T) {
 			want: []string{"foreground", "no-update"},
 		},
 		{
+			name: "test-quoted-options",
+			pod: &corev1.Pod{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Command: []string{"sh", "-c", "exec /sbin/mount.juicefs test /jfs/mntPath -o 'foreground,no-update,cache-dir=/data*/jfs,subdir=/a'\\''b'"},
+						},
+					},
+				},
+			},
+			want: []string{"foreground", "no-update", "cache-dir=/data*/jfs", "subdir=/a'b"},
+		},
+		{
+			name: "test-legacy-ansi-c-quoted-options",
+			pod: &corev1.Pod{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Command: []string{"sh", "-c", `exec /sbin/mount.juicefs test /jfs/mntPath -o $'foreground,subdir=/a\'b'`},
+						},
+					},
+				},
+			},
+			want: []string{"foreground", "subdir=/a'b"},
+		},
+		{
+			name: "test-empty-quoted-options",
+			pod: &corev1.Pod{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Command: []string{"sh", "-c", "exec /sbin/mount.juicefs test /jfs/mntPath -o ''"},
+						},
+					},
+				},
+			},
+			want: nil,
+		},
+		{
 			name: "test-no-options",
 			pod: &corev1.Pod{
 				Spec: corev1.PodSpec{
