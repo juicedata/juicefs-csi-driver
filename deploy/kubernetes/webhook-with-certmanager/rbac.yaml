@@ -4,6 +4,25 @@
     apiGroups:
       - ""
     resources:
+      - secrets
+    verbs:
+      - create
+      - update
+- op: add
+  path: /rules/-
+  value:
+    apiGroups:
+      - ""
+    resources:
       - pods/exec
     verbs:
       - '*'
+- op: add
+  path: /rules/-
+  value:
+    apiGroups:
+      - "apps"
+    resources:
+      - statefulsets
+    verbs:
+      - get

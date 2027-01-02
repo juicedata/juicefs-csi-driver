@@ -11,3 +11,11 @@ patches:
 - path: statefulset.yaml
   target:
     kind: StatefulSet
+- patch: |-
+    - op: remove
+      path: /rules/1
+  target:
+    group: rbac.authorization.k8s.io
+    version: v1
+    kind: ClusterRole
+    name: juicefs-csi-external-node-service-role
